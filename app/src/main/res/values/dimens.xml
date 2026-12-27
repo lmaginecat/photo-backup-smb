@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="card_badge_width">48dp</dimen>
+    <dimen name="card_state_width">52dp</dimen>
+    <dimen name="card_progress_height">4dp</dimen>
+</resources>

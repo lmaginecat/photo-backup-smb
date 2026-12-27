@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="utf-8"?>
+<com.google.android.material.card.MaterialCardView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="8dp"
+    app:cardCornerRadius="12dp"
+    app:cardElevation="0dp"
+    app:strokeWidth="1dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="14dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvName"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="任务名称"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <!-- 徽标/状态：固定宽度 + 固定 1 行。空闲时徽标改 INVISIBLE 占位（不是 GONE），
+                 "空闲↔备份中↔排队中" 文案长短变化也不会把名字/开关挤得左右跳。 -->
+            <TextView
+                android:id="@+id/tvBadge"
+                android:layout_width="@dimen/card_badge_width"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:ellipsize="end"
+                android:gravity="end|center_vertical"
+                android:lines="1"
+                android:text="执行中"
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:visibility="invisible" />
+
+            <TextView
+                android:id="@+id/tvState"
+                android:layout_width="@dimen/card_state_width"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="8dp"
+                android:ellipsize="end"
+                android:gravity="end|center_vertical"
+                android:lines="1"
+                android:text="空闲"
+                android:textSize="11sp" />
+
+            <com.google.android.material.switchmaterial.SwitchMaterial
+                android:id="@+id/swAuto"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvSource"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:ellipsize="middle"
+            android:maxLines="1"
+            android:text="源：-"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/tvTarget"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="middle"
+            android:maxLines="1"
+            android:text="目标：-"
+            android:textSize="12sp" />
+
+        <!-- 配置摘要固定 2 行：失败原因会让文本从 1 行变 2 行，lines=2 让高度恒定。 -->
+        <TextView
+            android:id="@+id/tvMeta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:ellipsize="end"
+            android:lines="2"
+            android:text=""
+            android:textSize="11sp" />
+
+        <!-- 进度条固定 4dp 且 INVISIBLE 占位：GONE 会让「开始/结束」时整张卡片少一截。 -->
+        <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/pbRun"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/card_progress_height"
+            android:layout_marginTop="8dp"
+            android:visibility="invisible"
+            app:trackThickness="4dp" />
+
+        <!-- 实时进度文本固定 2 行且 INVISIBLE 占位，避免每 150ms 文本 1↔2 行跳动。 -->
+        <TextView
+            android:id="@+id/tvRun"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:ellipsize="middle"
+            android:lines="2"
+            android:textSize="11sp"
+            android:visibility="invisible" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnRun"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="立即执行"
+                android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnMore"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:minWidth="0dp"
+                android:text="更多"
+                android:textSize="13sp" />
+        </LinearLayout>
+    </LinearLayout>
+</com.google.android.material.card.MaterialCardView>

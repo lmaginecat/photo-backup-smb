@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SMB 相册备份</string>
+    <string name="channel_name">备份服务</string>
+    <string name="channel_desc">相册自动备份运行状态</string>
+    <string name="notif_idle_title">自动备份待命</string>
+    <string name="notif_idle_text">连接目标 Wi-Fi 后自动备份</string>
+</resources>

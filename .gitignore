@@ -1,0 +1,27 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+.tmp/
+.workbuddy/
+
+# 签名材料与发布产物（绝不入库）
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+keystore.properties
+*.apk
+*.aab
+*.ap_
+*.hprof
+
+# Gradle / Kotlin 本地缓存
+.kotlin/
