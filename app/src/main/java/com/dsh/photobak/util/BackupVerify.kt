@@ -1,5 +1,8 @@
 package com.dsh.photobak.util
 
+import com.dsh.photobak.domain.path.RemoteNameIndex
+import com.dsh.photobak.domain.path.RemotePath
+
 /**
  * 「校验备份」的纯逻辑：快速（名称+大小）与完整（读回比对 SHA-256）。
  *

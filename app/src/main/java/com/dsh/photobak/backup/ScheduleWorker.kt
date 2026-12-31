@@ -11,7 +11,7 @@ import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.util.LogBus
-import com.dsh.photobak.util.ScheduleWindow
+import com.dsh.photobak.domain.schedule.ScheduleWindow
 import kotlinx.coroutines.CancellationException
 import java.time.Duration
 import java.time.LocalDateTime

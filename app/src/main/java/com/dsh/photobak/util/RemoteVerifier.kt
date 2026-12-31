@@ -1,6 +1,8 @@
 package com.dsh.photobak.util
 
 import com.dsh.photobak.data.Layout
+import com.dsh.photobak.domain.path.RemoteNameIndex
+import com.dsh.photobak.domain.path.RemotePath
 
 /**
  * 远端目录的列出结果。

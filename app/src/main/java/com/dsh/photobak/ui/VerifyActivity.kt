@@ -22,7 +22,7 @@ import com.dsh.photobak.util.BackupVerify
 import com.dsh.photobak.util.IndexScope
 import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.Parallel
-import com.dsh.photobak.util.RemotePath
+import com.dsh.photobak.domain.path.RemotePath
 import com.dsh.photobak.util.SmbErrors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch

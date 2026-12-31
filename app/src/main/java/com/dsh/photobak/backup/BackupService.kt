@@ -28,7 +28,7 @@ import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.ui.MainActivity
 import com.dsh.photobak.util.FgsStopGuard
 import com.dsh.photobak.util.LogBus
-import com.dsh.photobak.util.TriggerPolicy
+import com.dsh.photobak.domain.run.TriggerPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

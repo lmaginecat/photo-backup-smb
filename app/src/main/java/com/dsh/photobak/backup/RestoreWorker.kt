@@ -5,7 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.util.LogBus
-import com.dsh.photobak.util.RestorePolicy
+import com.dsh.photobak.domain.run.RestorePolicy
 import kotlinx.coroutines.CancellationException
 
 /**

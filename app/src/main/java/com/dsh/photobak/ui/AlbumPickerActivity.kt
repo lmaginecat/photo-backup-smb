@@ -21,7 +21,7 @@ import com.dsh.photobak.data.SourceKind
 import com.dsh.photobak.databinding.ActivityAlbumPickerBinding
 import com.dsh.photobak.databinding.ItemAlbumBinding
 import com.dsh.photobak.scan.AlbumScanner
-import com.dsh.photobak.util.AlbumProgress
+import com.dsh.photobak.domain.album.AlbumProgress
 import com.dsh.photobak.util.IndexScope
 import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.Thumbnails

@@ -20,6 +20,11 @@ import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.data.SmbConnection
 import com.dsh.photobak.data.SourceFile
 import com.dsh.photobak.data.SourceKind
+import com.dsh.photobak.domain.dedup.DedupSafety
+import com.dsh.photobak.domain.dedup.RemoteDedup
+import com.dsh.photobak.domain.path.RemotePath
+import com.dsh.photobak.domain.plan.SpacePlanner
+import com.dsh.photobak.domain.schedule.ScheduleWindow
 import com.dsh.photobak.scan.AlbumScanner
 import com.dsh.photobak.scan.SourceScanner
 import com.dsh.photobak.smb.SmbClient
@@ -27,7 +32,6 @@ import com.dsh.photobak.smb.UploadResult
 import com.dsh.photobak.util.BackupEvents
 import com.dsh.photobak.util.DedupLedger
 import com.dsh.photobak.util.DedupPending
-import com.dsh.photobak.util.DedupSafety
 import com.dsh.photobak.util.DirListing
 import com.dsh.photobak.util.Formats
 import com.dsh.photobak.util.HistoryPolicy
@@ -35,12 +39,8 @@ import com.dsh.photobak.util.IndexScope
 import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.Parallel
 import com.dsh.photobak.util.RecycleBin
-import com.dsh.photobak.util.RemoteDedup
-import com.dsh.photobak.util.RemotePath
 import com.dsh.photobak.util.RemoteVerifier
-import com.dsh.photobak.util.ScheduleWindow
 import com.dsh.photobak.util.SmbErrors
-import com.dsh.photobak.util.SpacePlanner
 import com.dsh.photobak.util.WifiSsid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers

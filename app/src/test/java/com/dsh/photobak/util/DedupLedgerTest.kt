@@ -1,5 +1,8 @@
 package com.dsh.photobak.util
 
+import com.dsh.photobak.domain.dedup.RemoteDedup
+import com.dsh.photobak.domain.path.RemotePath
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

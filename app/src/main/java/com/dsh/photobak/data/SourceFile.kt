@@ -1,7 +1,7 @@
 package com.dsh.photobak.data
 
 import android.net.Uri
-import com.dsh.photobak.util.RemotePath
+import com.dsh.photobak.domain.path.RemotePath
 import java.util.Locale
 
 /**

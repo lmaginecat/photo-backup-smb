@@ -44,7 +44,7 @@ import com.dsh.photobak.util.Formats
 import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.LogDiff
 import com.dsh.photobak.util.PermissionReport
-import com.dsh.photobak.util.RunGateDecision
+import com.dsh.photobak.domain.run.RunGateDecision
 import com.dsh.photobak.util.RunSelection
 import com.dsh.photobak.util.SmbErrors
 import kotlinx.coroutines.Dispatchers
