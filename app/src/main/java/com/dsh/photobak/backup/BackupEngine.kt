@@ -28,10 +28,12 @@ import com.dsh.photobak.util.BackupEvents
 import com.dsh.photobak.util.DedupLedger
 import com.dsh.photobak.util.DedupPending
 import com.dsh.photobak.util.DedupSafety
+import com.dsh.photobak.util.DirListing
 import com.dsh.photobak.util.Formats
 import com.dsh.photobak.util.HistoryPolicy
 import com.dsh.photobak.util.IndexScope
 import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.util.Parallel
 import com.dsh.photobak.util.RecycleBin
 import com.dsh.photobak.util.RemoteDedup
 import com.dsh.photobak.util.RemotePath
@@ -72,6 +74,10 @@ object BackupEngine {
     private const val PARALLEL_WORKERS = 3
     /** 残留 .part 超过这么久没有修改才清理，避免误删正在续传的临时文件。 */
     private const val STALE_PART_AGE_MS = 7L * 24 * 60 * 60 * 1000
+    /** 上传过程中索引落盘的最小间隔：避免每文件/每波全量重写索引造成 O(n²) 写放大。 */
+    private const val INDEX_FLUSH_INTERVAL_MS = 5_000L
+    /** 远端校验并行列目录的线程数（目录间彼此独立，IO 密集）。 */
+    private const val REMOTE_LIST_THREADS = 4
 
     /** 单个上传任务的结果（并行/串行共用）。 */
     private class UploadTaskResult(
@@ -437,12 +443,14 @@ object BackupEngine {
             if (!forceAll) {
                 val ledgerEntries = dedupLedger.list()
                 if (ledgerEntries.isNotEmpty()) {
+                    // 台账建一次哈希索引：旧写法对每个源文件线性扫整份台账（O(文件数 × 台账条数)）
+                    val matcher = DedupLedger.Matcher.of(ledgerEntries)
                     val candidates = ArrayList<Pair<String, DedupLedger.Entry>>()
                     for (file in files) {
                         val dest = RemotePath.destination(
                             profile.remoteDir, profile.layout, file.lastModified, file.remoteName()
                         )
-                        val entry = DedupLedger.match(ledgerEntries, dest, file.size) ?: continue
+                        val entry = matcher.match(dest, file.size) ?: continue
                         candidates += file.indexKey to entry
                     }
                     if (candidates.isNotEmpty()) {
@@ -497,8 +505,14 @@ object BackupEngine {
                 RunStatus.phase(LiveRun.Phase.CHECK)
                 val verified = runCatching {
                     val smb = openClient()
-                    RemoteVerifier.verify(entries, profile.remoteDir, profile.layout) { dir ->
-                        smb.listFileNames(share, dir)
+                    // 并行预取各目录（最多 4 路）：分层布局下常有几十个目录，
+                    // 串行列目录的耗时就是「目录数 × 往返时延」
+                    RemoteVerifier.verifyAll(entries, profile.remoteDir, profile.layout) { dirs ->
+                        val list = dirs.toList()
+                        val results = Parallel.map(list, REMOTE_LIST_THREADS) { dir ->
+                            runCatching { smb.listFileNames(share, dir) }.getOrDefault(DirListing.Unknown)
+                        }
+                        list.indices.associate { list[it] to results[it] }
                     }
                 }.onFailure {
                     // 连不上/权限异常时沿用旧判断：宁可这轮少传，也不要误判成
@@ -611,6 +625,24 @@ object BackupEngine {
             var resumedCount = 0
             var resumedBytes = 0L
             val cleanedPartDirs = HashSet<String>()
+            var lastIndexFlushAt = 0L
+
+            /**
+             * 索引落盘节流。
+             *
+             * 每次 flush 都要把整份索引（数万条键 + 哈希）重新编码、写文件并 fsync：
+             * 旧逻辑是「每波（3 个文件）+ 每 5 个文件」各刷一次，1000 个小文件就是
+             * 300+ 次全量重写，索引越大越慢——典型的 O(n²) 写放大。
+             * 改成最多每 [INDEX_FLUSH_INTERVAL_MS] 一次；本轮结束（正常/异常/停止）
+             * 都有兜底的 flushIndex，进程被杀最坏只丢最近几秒的索引进度（重传代价，
+             * 不会漏备）。
+             */
+            fun flushIndexThrottled() {
+                val now = System.currentTimeMillis()
+                if (lastIndexFlushAt != 0L && now - lastIndexFlushAt < INDEX_FLUSH_INTERVAL_MS) return
+                lastIndexFlushAt = now
+                flushIndex(index)
+            }
 
             fun relativeDirOf(file: SourceFile): String =
                 RemotePath.join(profile.remoteDir, RemotePath.subDir(profile.layout, file.lastModified))
@@ -651,7 +683,7 @@ object BackupEngine {
                         // result.remotePath 已经是相对共享根的完整路径（含任务目标目录），
                         // 不能再拼 profile.remoteDir，否则变成 A/A/x.jpg 永远对不上。
                         justUploaded += DedupLedger.normalize(outcome.remotePath)
-                        if (uploaded % 5 == 0) flushIndex(index)
+                        flushIndexThrottled()
                         LogBus.log(
                             "✓ ${outcome.remotePath}（${file.sizeText()}）" +
                                 if (outcome.resumedFrom > 0L) "，断点续传 ${Formats.size(outcome.resumedFrom)}" else ""
@@ -770,7 +802,6 @@ object BackupEngine {
                     applyResult(result)
                 }
                 if (waveAborted) aborted = true
-                flushIndex(index)
             }
 
             val pool: ExecutorService? = if (profile.parallelUpload) {

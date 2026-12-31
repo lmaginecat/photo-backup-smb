@@ -1,7 +1,6 @@
 package com.dsh.photobak.util
 
 import com.dsh.photobak.data.Layout
-import java.util.Locale
 
 /**
  * 远端目录的列出结果。
@@ -63,6 +62,18 @@ object RemoteVerifier {
         remoteBase: String,
         layout: Layout,
         list: (String) -> DirListing,
+    ): Result = verifyAll(entries, remoteBase, layout) { dirs -> dirs.associateWith(list) }
+
+    /**
+     * 与 [verify] 相同，但所有要核对的目录一次性交给 [listAll]（实现方可并行预取）。
+     * 分层布局一年下来有几十个目录，串行逐个列目录就是几十个 SMB 往返；
+     * [listAll] 返回里缺少的目录按 [DirListing.Unknown] 处理（宁可不判缺失）。
+     */
+    fun verifyAll(
+        entries: List<Entry>,
+        remoteBase: String,
+        layout: Layout,
+        listAll: (Set<String>) -> Map<String, DirListing>,
     ): Result {
         if (entries.isEmpty()) return Result(emptyList(), 0, 0, false)
 
@@ -72,16 +83,18 @@ object RemoteVerifier {
         var checked = 0
         var unknown = 0
         var baseMissing = false
+        val listings = listAll(byDir.keys)
 
         for ((dir, items) in byDir) {
-            when (val listing = list(dir)) {
+            when (val listing = listings[dir] ?: DirListing.Unknown) {
                 is DirListing.Found -> {
                     checked++
-                    val names = listing.names.map { it.lowercase(Locale.US) }.toSet()
-                    // 平铺任务直接盯目标目录：目录在但空了，同样是"远端被清空"
-                    if (dir == base && names.isEmpty()) baseMissing = true
+                    // 每个目录只建一次索引：原名直查 + 重命名副本分桶，
+                    // 不再对每个目标文件编译正则并全目录扫描
+                    val index = RemoteNameIndex(listing.names)
+                    if (dir == base && listing.names.isEmpty()) baseMissing = true
                     for (item in items) {
-                        if (!present(names, item.remoteName)) missing += item.key
+                        if (!present(index, item.remoteName)) missing += item.key
                     }
                 }
 
@@ -102,17 +115,5 @@ object RemoteVerifier {
      * 远端是否已有这份文件：原名命中，或命中重命名策略产生的 `名称 (n).扩展名`。
      * SMB 名称大小写不敏感，统一按小写比较。
      */
-    private fun present(names: Set<String>, original: String): Boolean {
-        val lower = original.lowercase(Locale.US)
-        if (names.contains(lower)) return true
-
-        val dot = lower.lastIndexOf('.')
-        val stem = if (dot > 0) lower.substring(0, dot) else lower
-        val ext = if (dot > 0) lower.substring(dot) else ""
-        val pattern = Regex(
-            "^" + Regex.escape(stem) + " \\(\\d+\\)" + Regex.escape(ext) + "$",
-            RegexOption.IGNORE_CASE,
-        )
-        return names.any { pattern.matches(it) }
-    }
+    private fun present(index: RemoteNameIndex, original: String): Boolean = index.contains(original)
 }

@@ -115,10 +115,13 @@ object BackupVerify {
         for ((dir, items) in byDir) {
             when (val listing = listDir(dir)) {
                 is DirSizes.Found -> {
-                    val lower = listing.sizes.mapKeys { it.key.lowercase(java.util.Locale.US) }
+                    val lower = HashMap<String, Long>(listing.sizes.size * 2)
+                    for ((name, size) in listing.sizes) lower[name.lowercase(java.util.Locale.US)] = size
+                    // 目录级索引只建一次，替代逐目标编译正则 + 扫描整个目录
+                    val index = RemoteNameIndex(lower.keys)
                     for (t in items) {
                         done++
-                        val matches = matches(lower, t.remoteName)
+                        val matches = matches(index, lower, t.remoteName)
                         val path = RemotePath.join(dir, t.remoteName)
                         when {
                             matches.isEmpty() -> problems += Problem(t.key, path, ProblemKind.MISSING, "远端未找到")
@@ -200,19 +203,17 @@ object BackupVerify {
     }
 
     /** 与远端校验一致：原名或重命名策略生成的 `名称 (n).扩展名` 都算命中。 */
-    private fun matches(sizes: Map<String, Long>, original: String): List<Pair<String, Long>> {
-        val lower = original.lowercase(java.util.Locale.US)
-        val found = ArrayList<Pair<String, Long>>()
-        sizes[lower]?.let { found += lower to it }
-        val dot = lower.lastIndexOf('.')
-        val stem = if (dot > 0) lower.substring(0, dot) else lower
-        val ext = if (dot > 0) lower.substring(dot) else ""
-        val pattern = Regex(
-            "^" + Regex.escape(stem) + " \\(\\d+\\)" + Regex.escape(ext) + "$",
-            RegexOption.IGNORE_CASE
-        )
-        sizes.forEach { (name, size) ->
-            if (name != lower && pattern.matches(name)) found += name to size
+    private fun matches(
+        index: RemoteNameIndex,
+        sizes: Map<String, Long>,
+        original: String,
+    ): List<Pair<String, Long>> {
+        val found = ArrayList<Pair<String, Long>>(2)
+        index.exactMatch(original)?.let { name ->
+            found += name to (sizes[name] ?: -1L)
+        }
+        for (name in index.renamedMatches(original)) {
+            found += name to (sizes[name] ?: -1L)
         }
         return found
     }

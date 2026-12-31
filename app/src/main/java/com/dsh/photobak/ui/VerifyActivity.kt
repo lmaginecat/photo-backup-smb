@@ -10,6 +10,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.dsh.photobak.backup.BackupService
 import com.dsh.photobak.data.BackupIndex
+import com.dsh.photobak.data.BackupProfile
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.data.SourceKind
@@ -20,6 +21,8 @@ import com.dsh.photobak.smb.SmbClient
 import com.dsh.photobak.util.BackupVerify
 import com.dsh.photobak.util.IndexScope
 import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.util.Parallel
+import com.dsh.photobak.util.RemotePath
 import com.dsh.photobak.util.SmbErrors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -128,33 +131,78 @@ class VerifyActivity : AppCompatActivity() {
         }
         val smb = SmbClient(connection)
         val share = smb.resolveShare()
-        val onProgress: (Int, Int) -> Unit = { done, total ->
-            runOnUiThread {
-                if (!isFinishing) binding.tvVerifySummary.text = "正在校验 $done/$total…"
-            }
-        }
         val report = when (mode) {
-            BackupVerify.Mode.FAST -> BackupVerify.fast(
-                targets, profile.remoteDir, profile.layout,
-                listDir = { dir -> smb.listFileSizes(share, dir) },
-                onProgress = onProgress,
-            )
-
-            BackupVerify.Mode.FULL -> BackupVerify.full(
-                targets, profile.remoteDir, profile.layout,
-                read = { path ->
-                    try {
-                        val digest = smb.digest(share, path)
-                        if (digest == null) BackupVerify.ReadBack.Missing
-                        else BackupVerify.ReadBack.Ok(digest.size, digest.sha256)
-                    } catch (t: Throwable) {
-                        BackupVerify.ReadBack.Failed(SmbErrors.describe(t).text)
-                    }
-                },
-                onProgress = onProgress,
-            )
+            BackupVerify.Mode.FAST -> fastVerify(smb, share, profile, targets)
+            BackupVerify.Mode.FULL -> fullVerify(smb, share, profile, targets)
         }
         return report.copy(pendingLocal = pendingLocal)
+    }
+
+    /**
+     * 快速校验：先并行列完所有目标目录（最多 [VERIFY_THREADS] 路），再交给纯逻辑比对。
+     * 分层布局下目标分散在几十个目录里，串行列目录的耗时 = 目录数 × 网络往返。
+     */
+    private fun fastVerify(
+        smb: SmbClient,
+        share: String,
+        profile: BackupProfile,
+        targets: List<BackupVerify.Target>,
+    ): BackupVerify.Report {
+        val groups = targets.groupBy {
+            RemotePath.join(
+                profile.remoteDir.trim().trim('/'),
+                RemotePath.subDir(profile.layout, it.lastModified),
+            )
+        }
+        val dirs = groups.keys.toList()
+        val listings = java.util.concurrent.ConcurrentHashMap<String, BackupVerify.DirSizes>()
+        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+        Parallel.map(dirs, VERIFY_THREADS) { dir ->
+            val res = runCatching { smb.listFileSizes(share, dir) }
+                .getOrDefault(BackupVerify.DirSizes.Unknown)
+            listings[dir] = res
+            val done = completed.addAndGet(groups[dir].orEmpty().size)
+            runOnUiThread {
+                if (!isFinishing) binding.tvVerifySummary.text = "正在校验 $done/${targets.size}…"
+            }
+        }
+        return BackupVerify.fast(
+            targets, profile.remoteDir, profile.layout,
+            listDir = { dir -> listings[dir] ?: BackupVerify.DirSizes.Unknown },
+        )
+    }
+
+    /**
+     * 完整校验：读回并计算 SHA-256 是带宽/往返混合瓶颈，多路并发读回可把
+     * 等待往返的时间叠加起来（设备端单连接常跑不满 Wi-Fi）。
+     */
+    private fun fullVerify(
+        smb: SmbClient,
+        share: String,
+        profile: BackupProfile,
+        targets: List<BackupVerify.Target>,
+    ): BackupVerify.Report {
+        val paths = targets.map { BackupVerify.pathFor(profile.remoteDir, profile.layout, it) }
+        val readbacks = java.util.concurrent.ConcurrentHashMap<String, BackupVerify.ReadBack>()
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        Parallel.map(paths, VERIFY_THREADS) { path ->
+            val rb = try {
+                val digest = smb.digest(share, path)
+                if (digest == null) BackupVerify.ReadBack.Missing
+                else BackupVerify.ReadBack.Ok(digest.size, digest.sha256)
+            } catch (t: Throwable) {
+                BackupVerify.ReadBack.Failed(SmbErrors.describe(t).text)
+            }
+            readbacks[path] = rb
+            val count = done.incrementAndGet()
+            runOnUiThread {
+                if (!isFinishing) binding.tvVerifySummary.text = "正在校验 $count/${paths.size}…"
+            }
+        }
+        return BackupVerify.full(
+            targets, profile.remoteDir, profile.layout,
+            read = { path -> readbacks[path] ?: BackupVerify.ReadBack.Failed("未读取到校验结果") },
+        )
     }
 
     private fun confirmFix() {
@@ -206,6 +254,8 @@ class VerifyActivity : AppCompatActivity() {
 
     companion object {
         private const val EXTRA_PROFILE_ID = "profile_id"
+        /** 校验时并行读远端（列目录/读回）的线程数：SMB 往返时延占主导，4 路足够。 */
+        private const val VERIFY_THREADS = 4
 
         fun intent(context: Context, profileId: String): Intent =
             Intent(context, VerifyActivity::class.java).apply {

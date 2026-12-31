@@ -182,4 +182,34 @@ class RemoteVerifierTest {
 
         assertEquals("backup", seen)
     }
+
+    @Test
+    fun `verifyAll 一次交付全部目录且缺项按无法读取处理`() {
+        val entries = listOf(
+            entry("a.jpg", at(2025, 3, 1)),
+            entry("b.jpg", at(2026, 11, 1)),
+        )
+        val asked = ArrayList<Set<String>>()
+        val result = RemoteVerifier.verifyAll(entries, "backup", Layout.YEAR_MONTH) { dirs ->
+            asked += dirs
+            // 2026/11 没有返回 → 按 Unknown，不能判成缺失（避免抖动触发重复上传）
+            mapOf("backup/2025/03" to DirListing.Found(setOf("a.jpg")))
+        }
+
+        assertEquals(1, asked.size)
+        assertEquals(setOf("backup/2025/03", "backup/2026/11"), asked.single())
+        assertEquals(0, result.missingCount)
+        assertEquals(1, result.unverifiedDirs)
+    }
+
+    @Test
+    fun `重命名副本在大量同目录项下仍准确识别`() {
+        val names = (1..500).flatMap { listOf("IMG_$it.jpg", "IMG_$it (1).jpg") }.toSet()
+        val entries = (1..500).map { entry("IMG_$it.jpg", at(2026, 11, 1)) } +
+            listOf(entry("IMG_9999.jpg", at(2026, 11, 1)))
+        val result = RemoteVerifier.verify(entries, "backup", Layout.FLAT) {
+            DirListing.Found(names)
+        }
+        assertEquals(listOf("key:IMG_9999.jpg"), result.missingKeys)
+    }
 }

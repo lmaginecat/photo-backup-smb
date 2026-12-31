@@ -145,6 +145,14 @@ class App : Application() {
         System.setProperty("jcifs.smb.client.soTimeout", "30000")
         System.setProperty("jcifs.smb.client.responseTimeout", "30000")
         System.setProperty("jcifs.resolveOrder", "DNS")
+        // 大块读写（性能）：jcifs-ng 的 SMB2 单次请求大小取
+        // min(客户端缓冲, 服务端协商的 maxRead/maxWrite)。默认两端都是 64 KB，
+        // 且每次写请求要等一个往返才发下一块：Wi-Fi 往返 10~20 ms 时，64 KB/次
+        // 的吞吐上限只有 3~6 MB/s，千兆 Wi-Fi 也跑不满。提到 1 MiB 后同样的大文件
+        // 只需 1/16 的往返次数；服务端上限更小时会自动按协商值回退，不会出错。
+        val bigBuffer = "1048576"
+        System.setProperty("jcifs.smb.client.snd_buf_size", bigBuffer)
+        System.setProperty("jcifs.smb.client.rcv_buf_size", bigBuffer)
     }
 
     private fun schedulePeriodicWork() {

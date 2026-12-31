@@ -68,6 +68,32 @@ object DedupLedger {
     }
 
     /**
+     * 预先建好索引的台账匹配器：与 [match] 语义相同（同一被删路径取第一条），
+     * 但把「每个源文件线性扫一遍台账」的 O(文件数 × 台账条数) 降为 O(1) 查询。
+     * 台账上限 5000 条、源文件上万时，旧写法是一轮几千万次字符串归一化。
+     */
+    class Matcher private constructor(private val byKey: HashMap<String, Entry>) {
+        fun match(destPath: String, size: Long): Entry? {
+            if (size <= 0L) return null
+            val key = normalize(destPath)
+            if (key.isBlank()) return null
+            return byKey[key + "|" + size]
+        }
+
+        companion object {
+            fun of(entries: List<Entry>): Matcher {
+                val map = HashMap<String, Entry>(entries.size * 2)
+                for (e in entries) {
+                    val key = normalize(e.deletedPath) + "|" + e.size
+                    // 与 firstOrNull 一致：同键保留先出现的那条
+                    map.putIfAbsent(key, e)
+                }
+                return Matcher(map)
+            }
+        }
+    }
+
+    /**
      * 记录一次去重删除（[deletedPath] 被删、[keeperPath] 保留）。
      *
      * - 同一被删路径的旧记录被本次替换；

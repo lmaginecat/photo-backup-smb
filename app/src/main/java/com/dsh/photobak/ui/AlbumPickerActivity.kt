@@ -147,30 +147,29 @@ class AlbumPickerActivity : AppCompatActivity() {
     /**
      * 已备份进度：对该相册所有任务（同一 bucketId）的索引取并集，与本相册媒体键比对。
      * 统计包含图片+视频（与相册总数口径一致），键里没有的视频/文件自然不计入已备份。
+     *
+     * 性能：每个任务索引只读一次；全部相册的媒体键由 [AlbumScanner.indexKeysByBucket]
+     * 一次全库遍历给出（旧实现是「相册数 × 任务数」次索引 JSON 重读 + 「相册数 × 2」次
+     * MediaStore 查询，相册多时打开选择器会卡好几秒）。
      */
     private fun computeProgress(albums: List<Album>): Map<Long, AlbumProgress.Result> {
         val profiles = runCatching { ProfileStore(this).list() }.getOrNull().orEmpty()
             .filter { it.sourceKind == SourceKind.ALBUM && it.albumId != 0L }
         if (profiles.isEmpty()) return emptyMap()
         val byAlbum = profiles.groupBy { it.albumId }
-        val scanner = AlbumScanner(this)
+        val keysByProfile = HashMap<String, Set<String>>()
+        for (p in profiles) {
+            keysByProfile[p.id] = runCatching {
+                BackupIndex(this, p.id, IndexScope.of(p)).keys()
+            }.getOrDefault(emptySet())
+        }
+        val scanned = runCatching { AlbumScanner(this).indexKeysByBucket() }.getOrElse { emptyMap() }
         val out = HashMap<Long, AlbumProgress.Result>()
         for (album in albums) {
             val list = byAlbum[album.bucketId] ?: continue
             val backedUp = HashSet<String>()
-            for (p in list) {
-                val keys = runCatching {
-                    BackupIndex(this, p.id, IndexScope.of(p)).keys()
-                }.getOrDefault(emptySet())
-                backedUp += keys
-            }
-            if (backedUp.isEmpty()) {
-                out[album.bucketId] = AlbumProgress.Result(album.count, 0)
-                continue
-            }
-            val keys = runCatching { scanner.scan(album.bucketId, includeVideos = true) }
-                .getOrElse { emptyList() }
-                .map { it.indexKey }
+            for (p in list) backedUp += keysByProfile[p.id].orEmpty()
+            val keys = scanned[album.bucketId].orEmpty()
             out[album.bucketId] = AlbumProgress.compute(album.count, keys, backedUp)
         }
         return out

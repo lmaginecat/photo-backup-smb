@@ -25,6 +25,7 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /** 远程目录浏览用的条目。 */
 data class SmbEntry(
@@ -84,6 +85,11 @@ class SmbClient(private val connection: SmbConnection) {
         System.setProperty("jcifs.smb.client.responseTimeout", "30000")
         System.setProperty("jcifs.smb.client.connTimeout", "20000")
         System.setProperty("jcifs.resolveOrder", "DNS")
+        // 与 App.configureJcifs 保持一致：1 MiB 读写块，替代默认 64 KB。
+        // 这里是兜底（正常路径 App.onCreate 已先设置），确保任何入口下都生效。
+        val bigBuffer = "1048576"
+        System.setProperty("jcifs.smb.client.snd_buf_size", bigBuffer)
+        System.setProperty("jcifs.smb.client.rcv_buf_size", bigBuffer)
     }
 
     private val auth: NtlmPasswordAuthenticator by lazy {
@@ -93,6 +99,56 @@ class SmbClient(private val connection: SmbConnection) {
     /** jcifs-ng 的 SmbFile 只接受 CIFSContext，认证要挂在 context 上。 */
     private val cifsContext: CIFSContext by lazy {
         SingletonContext.getInstance().withCredentials(auth)
+    }
+
+    /**
+     * 本轮已确认存在的目录（`share|dir` 小写）。上传时每个文件都要落到目标目录，
+     * 不缓存的话每个文件都要一次 `dir.exists()` 往返（Wi-Fi 下一个来回 10~20 ms）。
+     * 生命周期 = 一个 SmbClient 实例 = 一轮任务/一次校验。
+     */
+    private val ensuredDirs = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * 目录快照：`share|dir` 小写 →（小写文件名 → 字节数）。
+     *
+     * 同名策略判定与 `.part` 续传探测都改查快照，把「每文件 2~3 次 stat」
+     * 换成「每目录 1 次列目录」。值为 -1 表示条目存在但大小读不到。
+     * 上传成功后增量维护；失败时回滚预占的文件名。
+     */
+    private val dirSnapshots = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
+
+    /** 并行上传时保护「判定同名 + 预占文件名」的原子性，避免两路选中同一个名字。 */
+    private val reserveLock = Any()
+
+    private fun dirKey(share: String, dir: String): String =
+        share.lowercase(Locale.US) + "|" + dir.trim('/').lowercase(Locale.US)
+
+    /**
+     * 取（必要时创建并列出）目标目录快照。
+     * 列不出目录（权限/网络异常）返回 null，调用方退化为逐个文件直接探测。
+     */
+    private fun snapshot(share: String, dir: String): ConcurrentHashMap<String, Long>? {
+        val key = dirKey(share, dir)
+        dirSnapshots[key]?.let { return it }
+        val smbDir = SmbFile(dirUrl(share, dir), cifsContext)
+        val exists = runCatching { smbDir.exists() }.getOrNull() ?: return null
+        if (!exists) {
+            runCatching { smbDir.mkdirs() }
+                .onFailure { LogBus.log("创建远端目录失败：${dir.trim('/')} ${it.message}") }
+        }
+        val children = runCatching { smbDir.listFiles() }.getOrNull() ?: return null
+        val map = ConcurrentHashMap<String, Long>()
+        for (child in children) {
+            val name = child.name.trim().trim('/')
+            if (name.isBlank() || name == "." || name == "..") continue
+            if (runCatching { child.isDirectory() }.getOrDefault(false)) continue
+            map[name.lowercase(Locale.US)] = runCatching { child.length() }.getOrDefault(-1L)
+        }
+        ensuredDirs.add(key)
+        // 并行上传可能有两个线程同时为同一目录建快照：先到者为准，
+        // 后到者不能覆盖（先到者的快照可能已记录了刚上传成功的文件）
+        val prior = dirSnapshots.putIfAbsent(key, map)
+        return prior ?: map
     }
 
     private fun rootUrl(): String = SmbUrl.root(connection.host)
@@ -474,8 +530,11 @@ class SmbClient(private val connection: SmbConnection) {
 
     fun ensureDir(share: String, relativePath: String): SmbFile {
         val dir = SmbFile(dirUrl(share, relativePath), cifsContext)
-        if (!dir.exists()) {
-            dir.mkdirs()
+        // 同一轮内已确认存在的目录不再重复探测（每个文件省一次往返）
+        val key = dirKey(share, relativePath)
+        if (!ensuredDirs.contains(key)) {
+            if (!dir.exists()) dir.mkdirs()
+            ensuredDirs.add(key)
         }
         return dir
     }
@@ -509,11 +568,34 @@ class SmbClient(private val connection: SmbConnection) {
     ): UploadResult {
         checkpoint?.invoke()
         val relativeDir = RemotePath.join(remoteBase, RemotePath.subDir(layout, file.lastModified))
-        val dir = ensureDir(share, relativeDir)
+        // 一次列目录拿到目录存在性 + 同名文件 + 残留 .part 大小：
+        // 之后每文件的同名策略判定与续传探测都在内存完成，不再逐文件发 stat。
+        val snap = snapshot(share, relativeDir)
+        val dir = if (snap != null) {
+            SmbFile(dirUrl(share, relativeDir), cifsContext)
+        } else {
+            // 列不出目录（权限/协议异常）时退回逐文件探测，保证行为不降级
+            ensureDir(share, relativeDir)
+        }
         val originalName = file.remoteName()
 
-        val resolution = ConflictDecision.resolve(originalName, policy) { candidate ->
-            runCatching { SmbFile(dir, candidate).exists() }.getOrDefault(false)
+        fun existsInDir(name: String): Boolean =
+            if (snap != null) snap.containsKey(name.lowercase(Locale.US))
+            else runCatching { SmbFile(dir, name).exists() }.getOrDefault(false)
+
+        var reservedPrev: Long? = null
+        val resolution = if (snap != null) {
+            // 判定与「预占文件名」必须是原子的：并行上传的两个文件不能同时选中同一个 (1) 名字
+            synchronized(reserveLock) {
+                val res = ConflictDecision.resolve(originalName, policy, ::existsInDir)
+                if (res is ConflictResolution.Use) {
+                    // 预占：值为 -1（大小待上传完成后回填）；旧值用于失败回滚
+                    reservedPrev = snap.put(res.name.lowercase(Locale.US), -1L)
+                }
+                res
+            }
+        } else {
+            ConflictDecision.resolve(originalName, policy, ::existsInDir)
         }
         if (resolution is ConflictResolution.Skip) {
             return UploadResult(
@@ -536,17 +618,26 @@ class SmbClient(private val connection: SmbConnection) {
         val partName = UploadIntegrity.tempName(
             UploadIntegrity.fileToken(file.uri.toString(), file.size, file.lastModified)
         )
+        val partKey = partName.lowercase(Locale.US)
         val temp = SmbFile(dir, partName)
 
         var resumeFrom = 0L
         if (file.size > 0L) {
-            val partSize = runCatching { if (temp.exists()) temp.length() else -1L }.getOrDefault(-1L)
+            // 快照里有就没有再发 stat 的必要；快照里没有 .part 直接视为 0；
+            // 只有「存在但大小未知（-1）」或没有快照时才回退到远端查询
+            val knownPart = snap?.get(partKey)
+            val partSize = when {
+                snap != null && knownPart == null -> -1L
+                snap != null && knownPart != null && knownPart >= 0L -> knownPart
+                else -> runCatching { if (temp.exists()) temp.length() else -1L }.getOrDefault(-1L)
+            }
             if (partSize in 1 until file.size) {
                 resumeFrom = partSize
                 LogBus.log("续传：${file.displayName} 从远端临时文件的 ${Formats.size(resumeFrom)} 处继续")
             } else if (partSize >= file.size) {
                 // 残留的完整/超长 .part 无法确认内容是否一致，丢弃后从头传，避免续进坏数据
                 runCatching { temp.delete() }
+                snap?.remove(partKey)
             }
         }
 
@@ -604,14 +695,13 @@ class SmbClient(private val connection: SmbConnection) {
             }
             val sha256 = UploadIntegrity.hex(digest.digest())
 
-            // 完整性校验：发送字节数、临时文件落盘大小都必须和本地一致，
-            // 否则视为上传失败（抛异常 → 重试 / 记失败 / 不写索引，目标文件不受影响）。
-            val tempSize = runCatching { temp.length() }.getOrDefault(-1L)
-            val problem = UploadIntegrity.problem(file.size, copied, tempSize)
-            if (problem != null) {
+            // 发送字节数先和本地核对（<0 的本地大小表示元数据缺失，跳过比对）；
+            // 远端落盘大小留到改名后统一核对，少一次改名前的额外 stat。
+            if (file.size > 0L && copied != file.size) {
                 // .part 内容与本地对不上，留着只会让下次续进出错，先删掉
-                runCatching { if (temp.exists()) temp.delete() }
-                throw IOException(problem)
+                runCatching { temp.delete() }
+                snap?.remove(partKey)
+                throw IOException(UploadIntegrity.problem(file.size, copied, file.size))
             }
 
             // SMB2 改名带 replace=true：一次性原子替换目标，旧文件在改名瞬间才被换掉
@@ -629,6 +719,12 @@ class SmbClient(private val connection: SmbConnection) {
                     .onFailure { LogBus.log("时间戳回写失败：${file.displayName} ${it.message}") }
             }
 
+            // 目录快照同步：.part 消失、目标文件就位（后续文件判定同名时直接命中）
+            snap?.let {
+                it.remove(partKey)
+                it[fileName.lowercase(Locale.US)] = file.size
+            }
+
             return UploadResult(
                 action = FileAction.UPLOADED,
                 remotePath = RemotePath.join(relativeDir, fileName),
@@ -636,6 +732,14 @@ class SmbClient(private val connection: SmbConnection) {
                 resumedFrom = resumeFrom,
             )
         } catch (t: Throwable) {
+            // 回滚快照里预占的文件名，避免后续文件误以为这个名字已被占用
+            snap?.let { s ->
+                val key = fileName.lowercase(Locale.US)
+                if (s[key] == -1L) {
+                    val prev = reservedPrev
+                    if (prev != null) s[key] = prev else s.remove(key)
+                }
+            }
             if (renamed) {
                 // 已改名的目标若不是完整文件就不该留下
                 runCatching { if (target.exists()) target.delete() }

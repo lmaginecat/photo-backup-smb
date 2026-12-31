@@ -97,6 +97,50 @@ class AlbumScanner(private val context: Context) {
         return files.sortedBy { it.lastModified }
     }
 
+    /**
+     * 全库一次遍历：返回「bucketId → 该相册全部媒体（图片+视频）的增量索引键」。
+     *
+     * 给相册选择器的「已备份 x/y」用。旧实现按相册逐个 query（每个相册图片、视频
+     * 各查一次，30 个相册就是 60 次查询），这里图片、视频各扫一遍全库就够，
+     * 查询次数固定为 2 次，与相册数量无关。
+     *
+     * 索引键口径与 [SourceFile.indexKey] 严格一致（`URI:size:修改时间`），
+     * 同样跳过 size<=0 的记录——它们不会被备份，也不该出现在进度分子里。
+     */
+    fun indexKeysByBucket(): Map<Long, List<String>> {
+        val out = HashMap<Long, ArrayList<String>>()
+        fun collectKeys(collection: Uri) {
+            val projection = arrayOf(
+                MediaStore.MediaColumns._ID,
+                COL_BUCKET_ID,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+            )
+            // 不需要排序：只做「按相册分组 + 算键」
+            context.contentResolver.query(collection, projection, null, null, null)?.use { cursor ->
+                val idIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val bucketIndex = cursor.getColumnIndexOrThrow(COL_BUCKET_ID)
+                val sizeIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                val modifiedIndex = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                while (cursor.moveToNext()) {
+                    if (cursor.isNull(bucketIndex)) continue
+                    val size = if (cursor.isNull(sizeIndex)) 0L else cursor.getLong(sizeIndex)
+                    if (size <= 0L) continue
+                    val mediaId = cursor.getLong(idIndex)
+                    val uri = ContentUris.withAppendedId(collection, mediaId)
+                    val key = "$uri:$size:${cursor.getLong(modifiedIndex) * 1000L}"
+                    out.getOrPut(cursor.getLong(bucketIndex)) { ArrayList() }.add(key)
+                }
+            }
+        }
+        collectKeys(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        runCatching { collectKeys(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) }
+            .onFailure { error ->
+                LogBus.log("读取视频失败，已备份进度仅统计图片：${error.javaClass.simpleName} ${error.message}")
+            }
+        return out
+    }
+
     private fun collect(collection: Uri, isVideo: Boolean, into: AlbumAggregator) {
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,

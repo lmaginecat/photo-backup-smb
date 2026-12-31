@@ -11,8 +11,8 @@ android {
         applicationId = "com.dsh.photobak"
         minSdk = 26
         targetSdk = 34
-        versionCode = 28
-        versionName = "1.7.0"
+        versionCode = 29
+        versionName = "1.7.1"
     }
 
     buildFeatures {

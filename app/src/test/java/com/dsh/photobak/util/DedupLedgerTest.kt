@@ -226,4 +226,46 @@ class DedupLedgerTest {
         val doubled = DedupLedger.normalize(RemotePath.join("PhotoBakDedupTest/B", uploaded))
         assertFalse(plan.deletes.any { DedupLedger.normalize(it.path) == doubled })
     }
+
+    /** Matcher 是 match 的索引版：结果必须逐条一致，否则「是否跳过」会悄悄变。 */
+    @Test
+    fun `Matcher 与逐条 match 结果一致且同键取第一条`() {
+        val entries = listOf(
+            entry("Photo\\Camera\\A.jpg", "Photo/Screenshot/A.jpg", 100L, at = 1L),
+            entry("photo/camera/a.jpg", "Photo/Other/A.jpg", 100L, at = 2L), // 归一化后同键
+            entry("Photo/Camera/B.jpg", "Photo/Screenshot/B.jpg", 200L, at = 3L),
+        )
+        val matcher = DedupLedger.Matcher.of(entries)
+
+        val queries = listOf(
+            Triple("Photo/Camera/A.jpg", 100L, true),
+            Triple("Photo/Camera/B.jpg", 200L, true),
+            Triple("Photo/Camera/B.jpg", 201L, false),
+            Triple("Photo/Camera/C.jpg", 100L, false),
+            Triple("Photo/Camera/A.jpg", 0L, false),
+            Triple("  ", 100L, false),
+        )
+        for ((path, size, hit) in queries) {
+            val expected = DedupLedger.match(entries, path, size)
+            val actual = matcher.match(path, size)
+            assertEquals(hit, actual != null)
+            assertEquals(expected, actual)
+        }
+        // 同键保留第一条（与 firstOrNull 语义一致）
+        assertEquals("Photo/Screenshot/A.jpg", matcher.match("photo/camera/a.jpg", 100L)!!.keeperPath)
+    }
+
+    @Test
+    fun `Matcher 建索引后查询不受条目规模影响`() {
+        val entries = (1..5_000).map {
+            entry("Photo/Camera/img_$it.jpg", "Photo/Screenshot/img_$it.jpg", size = 1_000L + it, at = it.toLong())
+        }
+        val matcher = DedupLedger.Matcher.of(entries)
+        for (i in 1..2_000) {
+            val hit = matcher.match("Photo/Camera/img_$i.jpg", 1_000L + i)
+            assertNotNull(hit)
+            assertEquals("Photo/Screenshot/img_$i.jpg", hit!!.keeperPath)
+        }
+        assertNull(matcher.match("Photo/Camera/img_9999.jpg", 9_999L))
+    }
 }
