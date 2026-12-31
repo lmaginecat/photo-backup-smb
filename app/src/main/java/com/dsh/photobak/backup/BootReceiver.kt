@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.appContainer
+import com.dsh.photobak.scheduler
 
 /**
  * 开机 / 应用升级后拉起前台服务。
@@ -24,7 +25,7 @@ class BootReceiver : BroadcastReceiver() {
         if (!store.autoStart || !store.serviceEnabled) return
 
         // 走门禁：连不到备份服务器时不拉起，避免开机后在后台空耗。
-        runCatching { NetworkGate.onNetworkChanged(context, "开机") }
+        runCatching { context.scheduler.onNetworkChanged(context, "开机") }
             .onFailure { context.appContainer.logs.log("开机拉起服务失败：${it.message}") }
     }
 }

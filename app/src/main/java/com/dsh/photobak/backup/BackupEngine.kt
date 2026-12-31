@@ -28,7 +28,7 @@ import kotlinx.coroutines.withContext
  * 单文件失败不中断整批：失败项不进索引，下一轮自动重试；[Outcome.skipped]
  * 单独计数，因为"远端已存在所以没传"和"传失败了"是完全不同的信号。
  */
-object BackupEngine {
+class BackupEngine {
 
     /** 全局串行：SMB 连接不适合多任务并发，一次只跑一份配置。 */
     private val mutex = Mutex()
@@ -161,17 +161,19 @@ object BackupEngine {
         }
     }
 
-    fun isOnWifi(context: Context): Boolean {
-        val manager = context.getSystemService(
-            Context.CONNECTIVITY_SERVICE
-        ) as? ConnectivityManager ?: return false
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }
+    companion object {
+        fun isOnWifi(context: Context): Boolean {
+            val manager = context.getSystemService(
+                Context.CONNECTIVITY_SERVICE
+            ) as? ConnectivityManager ?: return false
+            val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+            return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
 
-    fun isCharging(context: Context): Boolean {
-        val manager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-            ?: return false
-        return manager.isCharging
+        fun isCharging(context: Context): Boolean {
+            val manager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                ?: return false
+            return manager.isCharging
+        }
     }
 }

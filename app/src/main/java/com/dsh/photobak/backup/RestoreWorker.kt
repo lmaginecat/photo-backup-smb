@@ -5,6 +5,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.appContainer
+import com.dsh.photobak.scheduler
+import com.dsh.photobak.servicePresence
 import com.dsh.photobak.domain.run.RestorePolicy
 import kotlinx.coroutines.CancellationException
 
@@ -33,12 +35,12 @@ class RestoreWorker(
         val trigger = inputData.getString(KEY_TRIGGER) ?: "网络恢复"
 
         return try {
-            val reachable = NetworkGate.isReachable(app)
+            val reachable = app.scheduler.isReachable(app)
             when (
                 RestorePolicy.action(
                     serviceEnabled = true,
                     reachable = reachable,
-                    serviceAlive = BackupService.isAlive(),
+                    serviceAlive = app.servicePresence.alive,
                     triggerBackup = triggerBackup,
                 )
             ) {

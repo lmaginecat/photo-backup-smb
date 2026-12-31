@@ -5,6 +5,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.appContainer
+import com.dsh.photobak.backupEngine
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -25,7 +26,7 @@ class BackupWorker(
         }
 
         return try {
-            BackupEngine.runAuto(applicationContext, "定时任务")
+            applicationContext.backupEngine.runAuto(applicationContext, "定时任务")
             Result.success()
         } catch (c: CancellationException) {
             throw c

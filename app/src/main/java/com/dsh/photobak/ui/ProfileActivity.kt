@@ -19,10 +19,10 @@ import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.dsh.photobak.scheduler
 import com.dsh.photobak.R
 import com.dsh.photobak.appContainer
 import com.dsh.photobak.backup.BackupService
-import com.dsh.photobak.backup.NetworkGate
 import com.dsh.photobak.backup.ScheduleWorker
 import com.dsh.photobak.core.state.RunCoordinator
 import com.dsh.photobak.core.state.RunState
@@ -546,7 +546,7 @@ class ProfileActivity : AppCompatActivity() {
             val taskName = profile.name
             lifecycleScope.launch {
                 val reachable = withContext(Dispatchers.IO) {
-                    NetworkGate.isReachable(this@ProfileActivity)
+                    scheduler.isReachable(this@ProfileActivity)
                 }
                 val decision = RunGateDecision.decide(reachable, RunGateDecision.Entry.ON_ENABLE)
                 if (!decision.allowed) {

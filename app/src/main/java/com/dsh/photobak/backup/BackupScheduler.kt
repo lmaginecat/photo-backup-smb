@@ -6,13 +6,15 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
 import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
-import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.appContainer
+import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.util.ReachabilityGate
 import com.dsh.photobak.util.SmbReachability
 import kotlinx.coroutines.CoroutineScope
@@ -20,17 +22,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 /**
- * 后台服务存活门禁：连接不到备份服务器（SMB 主机 445 端口）时，App 不留在后台；
- * 重新连上后自动恢复。
+ * 备份调度器：合并 v1 `NetworkGate`（可达性门禁 / 网络监听 / 恢复任务）与
+ * `App.onCreate` 里的 WorkManager 注册（周期兜底、15 分钟保活、定时窗口）。
  *
- * 所有「保活」判断都走这里，避免服务内/App 内/定时任务的判定口径分叉：
- * - [onNetworkChanged]：网络边沿触发，可达则拉起服务并跑一轮，不可达则停服务
- * - [evaluateIdle]：批次跑完后的空闲检查，只判存活、不重复触发备份
- * - 手动点「立即执行」不经过本门禁（用户点了必须有反馈，失败也要写进记录）
+ * 由 [com.dsh.photobak.App] 持有（`Context.scheduler`），不再使用带可变静态字段的 object：
+ * - [install]：App 启动时注册周期 Work、恢复保活 Work、定时窗口 Work 与网络监听；
+ * - [onNetworkChanged]：网络边沿触发，可达则拉起服务并跑一轮，不可达则停服务；
+ * - [evaluateIdle]：批次跑完后的空闲检查，只判存活、不重复触发备份；
+ * - [isReachable]：探测当前网络能否连到备份服务器（结果带 TTL 缓存）；
+ * - 手动点「立即执行」不经过本门禁（用户点了必须有反馈，失败也要写进记录）。
  */
-object NetworkGate {
+class BackupScheduler(context: Context) {
+
+    private val appContext: Context = context.applicationContext
+    private val logs get() = appContext.appContainer.logs
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val gate = ReachabilityGate()
@@ -40,6 +48,61 @@ object NetworkGate {
     private var wasReachable: Boolean? = null
 
     private var appWatcherInstalled = false
+
+    /**
+     * App 启动时调用：注册周期兜底、网络恢复保活、定时窗口与进程内网络监听。
+     * 每一步独立兜底，失败只记日志，不影响 App 启动。
+     */
+    fun install() {
+        runCatching { schedulePeriodicWork() }
+            .onFailure { logs.log("周期任务注册失败：${it.javaClass.simpleName} ${it.message}") }
+        runCatching { scheduleRestoreWork() }
+            .onFailure { logs.log("网络恢复任务注册失败：${it.javaClass.simpleName} ${it.message}") }
+        // 自定义定时窗口：按各任务配置排下一次窗口开始的 Work
+        runCatching { ScheduleWorker.ensureScheduled(appContext) }
+            .onFailure { logs.log("定时窗口注册失败：${it.javaClass.simpleName} ${it.message}") }
+        // 进程存活期间由 NetworkCallback 即时感知网络断开/恢复；进程被杀后靠 RestoreWorker 兜底
+        runCatching { installAppWatcher(appContext) }
+            .onFailure { logs.log("网络监听安装失败：${it.javaClass.simpleName} ${it.message}") }
+    }
+
+    /** 周期兜底任务：每 6 小时在非计费网络下尝试一次（由 BackupWorker 执行）。 */
+    private fun schedulePeriodicWork() {
+        val request = PeriodicWorkRequestBuilder<BackupWorker>(6, TimeUnit.HOURS)
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.UNMETERED)
+                    .build()
+            )
+            .build()
+
+        WorkManager.getInstance(appContext).enqueueUniquePeriodicWork(
+            PERIODIC_WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
+
+    /**
+     * 服务存活兜底：每 15 分钟检查一次（WorkManager 最小周期）。
+     * 只负责「可达时把不在的服务拉起来」，**不触发备份**（否则每 15 分钟空跑一轮、
+     * 历史记录会被刷爆）；真正的网络恢复边沿由一次性 RestoreWorker 触发一轮备份。
+     * 开关没开时 RestoreWorker 直接跳过，不产生任何备份。
+     */
+    private fun scheduleRestoreWork() {
+        val request = PeriodicWorkRequestBuilder<RestoreWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+            )
+            .build()
+        WorkManager.getInstance(appContext).enqueueUniquePeriodicWork(
+            RESTORE_WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            request
+        )
+    }
 
     /** 探测当前网络能否连到备份服务器；结果带 TTL 缓存，避免信号抖动时反复建连接。 */
     suspend fun isReachable(context: Context): Boolean {
@@ -143,8 +206,6 @@ object NetworkGate {
         )
     }
 
-    private const val RESTORE_ON_RECONNECT = "restore-on-reconnect"
-
     /**
      * App 进程存活期间的网络监听：网络断开立刻停服务；重新连上且可达时恢复。
      * 进程被系统杀掉后这条监听失效，由 [RestoreWorker] 的周期任务兜底。
@@ -178,5 +239,11 @@ object NetworkGate {
         }
         runCatching { manager.registerDefaultNetworkCallback(callback) }
             .onFailure { app.appContainer.logs.log("App 网络监听注册失败：${it.message}") }
+    }
+
+    companion object {
+        private const val RESTORE_ON_RECONNECT = "restore-on-reconnect"
+        private const val PERIODIC_WORK_NAME = "periodic-backup"
+        private const val RESTORE_WORK_NAME = "network-restore"
     }
 }

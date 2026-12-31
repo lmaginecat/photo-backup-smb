@@ -25,9 +25,6 @@ object PasswordCipher {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "photobak_smb_password_v1"
 
-    @Volatile
-    private var cached: AesGcmCipher? = null
-
     /** 加密失败返回 null（调用方决定是否降级）；空密码返回空串。 */
     fun encrypt(plain: String): String? =
         runCatching { cipher().encrypt(plain) }.getOrNull()
@@ -36,10 +33,8 @@ object PasswordCipher {
     fun decrypt(stored: String): String? =
         runCatching { cipher().decrypt(stored) }.getOrNull()
 
-    private fun cipher(): AesGcmCipher =
-        cached ?: synchronized(this) {
-            cached ?: AesGcmCipher(loadOrCreateKey()).also { cached = it }
-        }
+    /** 不再缓存 AesGcmCipher 实例（消除 object 的可变静态字段）；加解密调用频率很低，重建开销可忽略。 */
+    private fun cipher(): AesGcmCipher = AesGcmCipher(loadOrCreateKey())
 
     private fun loadOrCreateKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

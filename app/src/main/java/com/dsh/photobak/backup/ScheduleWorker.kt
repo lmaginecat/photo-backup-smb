@@ -11,6 +11,7 @@ import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.appContainer
+import com.dsh.photobak.backupEngine
 import com.dsh.photobak.domain.schedule.ScheduleWindow
 import kotlinx.coroutines.CancellationException
 import java.time.Duration
@@ -36,7 +37,7 @@ class ScheduleWorker(
         }
         return try {
             // 只跑启用了定时窗口的任务；窗口内条件不满足时引擎会跳过并记入历史
-            BackupEngine.runAuto(
+            applicationContext.backupEngine.runAuto(
                 applicationContext,
                 TRIGGER_SCHEDULE,
                 checkTriggerConditions = true,

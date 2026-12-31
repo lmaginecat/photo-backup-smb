@@ -18,11 +18,11 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.dsh.photobak.scheduler
 import com.dsh.photobak.App
 import com.dsh.photobak.appContainer
 import com.dsh.photobak.LanScanner
 import com.dsh.photobak.backup.BackupService
-import com.dsh.photobak.backup.NetworkGate
 import com.dsh.photobak.backup.ScheduleWorker
 import com.dsh.photobak.data.BackupProfile
 import com.dsh.photobak.data.BackupRecord
@@ -225,7 +225,7 @@ class MainActivity : AppCompatActivity() {
             // 直接走门禁：可达才拉起，不可达就保持休眠。
             // 不能无条件 start() 再被引擎门禁停掉——那种"启动即停"会撞上系统
             // FGS 启动超时窗口，是 ForegroundServiceDidNotStartInTimeException 的根源。
-            runCatching { NetworkGate.onNetworkChanged(this, "界面恢复", triggerBackup = false) }
+            runCatching { scheduler.onNetworkChanged(this, "界面恢复", triggerBackup = false) }
         }
     }
 
@@ -379,7 +379,7 @@ class MainActivity : AppCompatActivity() {
             if (checked) {
                 // 走门禁：可达才拉起，不可达就保持休眠，避免"启动即停"。
                 // 连上后由 NetworkGate 自动恢复。这里只给中性提示，不承诺"已常驻"。
-                NetworkGate.onNetworkChanged(this, "开启后台服务", triggerBackup = false)
+                scheduler.onNetworkChanged(this, "开启后台服务", triggerBackup = false)
                 toast("已开启：连到备份服务器后自动备份，断开后自动休眠")
             } else {
                 BackupService.stop(this)
@@ -888,7 +888,7 @@ class MainActivity : AppCompatActivity() {
     private fun runGuarded(entry: RunGateDecision.Entry, action: () -> Unit) {
         lifecycleScope.launch {
             val reachable = withContext(Dispatchers.IO) {
-                NetworkGate.isReachable(this@MainActivity)
+                scheduler.isReachable(this@MainActivity)
             }
             val decision = RunGateDecision.decide(reachable, entry)
             if (!decision.allowed) {

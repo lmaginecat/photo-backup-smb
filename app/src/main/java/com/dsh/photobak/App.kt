@@ -8,15 +8,9 @@ import android.util.Log
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import androidx.work.Constraints
-import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
-import androidx.work.WorkManager
-import com.dsh.photobak.backup.BackupWorker
-import com.dsh.photobak.backup.NetworkGate
-import com.dsh.photobak.backup.RestoreWorker
-import com.dsh.photobak.backup.ScheduleWorker
+import com.dsh.photobak.backup.BackupEngine
+import com.dsh.photobak.backup.BackupScheduler
+import com.dsh.photobak.backup.ServicePresence
 import com.dsh.photobak.core.AppContainer
 import com.dsh.photobak.data.AtomicFiles
 import java.io.File
@@ -25,7 +19,6 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 class App : Application() {
 
@@ -33,6 +26,15 @@ class App : Application() {
     val container: AppContainer by lazy {
         AppContainer(logSink = { Log.i("PhotoBak", it) })
     }
+
+    /** 备份调度器（可达性门禁 / 网络监听 / WorkManager 注册），替代 v1 NetworkGate 全局 object。 */
+    val scheduler: BackupScheduler by lazy { BackupScheduler(this) }
+
+    /** 备份服务在进程内的存在状态（alive / 前台就绪时刻 / FGS 延迟停止）。 */
+    val servicePresence: ServicePresence by lazy { ServicePresence() }
+
+    /** 备份引擎门面（持有全局串行 Mutex），替代 v1 `object BackupEngine` 的静态状态。 */
+    val backupEngine: BackupEngine by lazy { BackupEngine() }
 
     /**
      * 前台会话编号：整个 App 从后台回到前台时 +1。
@@ -54,16 +56,8 @@ class App : Application() {
         installCrashHandler()
         configureJcifs()
         trackForeground()
-        runCatching { schedulePeriodicWork() }
-            .onFailure { container.logs.log("周期任务注册失败：${it.javaClass.simpleName} ${it.message}") }
-        runCatching { scheduleRestoreWork() }
-            .onFailure { container.logs.log("网络恢复任务注册失败：${it.javaClass.simpleName} ${it.message}") }
-        // 自定义定时窗口：按各任务配置排下一次窗口开始的 Work
-        runCatching { ScheduleWorker.ensureScheduled(this) }
-            .onFailure { container.logs.log("定时窗口注册失败：${it.javaClass.simpleName} ${it.message}") }
-        // 进程存活期间由 NetworkCallback 即时感知网络断开/恢复；进程被杀后靠 RestoreWorker 兜底
-        runCatching { NetworkGate.installAppWatcher(this) }
-            .onFailure { container.logs.log("网络监听安装失败：${it.javaClass.simpleName} ${it.message}") }
+        // 周期兜底 / 网络恢复保活 / 定时窗口 / 进程内网络监听统一由调度器注册
+        scheduler.install()
     }
 
     /**
@@ -162,48 +156,9 @@ class App : Application() {
         System.setProperty("jcifs.smb.client.rcv_buf_size", bigBuffer)
     }
 
-    private fun schedulePeriodicWork() {
-        val request = PeriodicWorkRequestBuilder<BackupWorker>(6, TimeUnit.HOURS)
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.UNMETERED)
-                    .build()
-            )
-            .build()
-
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            request
-        )
-    }
-
-    /**
-     * 服务存活兜底：每 15 分钟检查一次（WorkManager 最小周期）。
-     * 只负责「可达时把不在的服务拉起来」，**不触发备份**（否则每 15 分钟空跑一轮、
-     * 历史记录会被刷爆）；真正的网络恢复边沿由一次性 RestoreWorker 触发一轮备份。
-     * 开关没开时 RestoreWorker 直接跳过，不产生任何备份。
-     */
-    private fun scheduleRestoreWork() {
-        val request = PeriodicWorkRequestBuilder<RestoreWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
-            )
-            .build()
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            RESTORE_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
-            request
-        )
-    }
-
     companion object {
         const val CRASH_FILE = "crash.log"
         private const val MAX_LOG_BYTES = 128 * 1024L
-        private const val PERIODIC_WORK_NAME = "periodic-backup"
-        private const val RESTORE_WORK_NAME = "network-restore"
         /** 退到后台后等这么久再确认，用于过滤旋转屏幕/系统弹窗造成的瞬时归零。 */
         private const val FOREGROUND_SETTLE_MS = 700L
     }
@@ -215,3 +170,15 @@ class App : Application() {
  */
 val Context.appContainer: AppContainer
     get() = (applicationContext as App).container
+
+/** 调度器（原 NetworkGate）的进程单例入口。 */
+val Context.scheduler: BackupScheduler
+    get() = (applicationContext as App).scheduler
+
+/** 备份服务存在状态的进程单例入口。 */
+val Context.servicePresence: ServicePresence
+    get() = (applicationContext as App).servicePresence
+
+/** 备份引擎门面的进程单例入口。 */
+val Context.backupEngine: BackupEngine
+    get() = (applicationContext as App).backupEngine
