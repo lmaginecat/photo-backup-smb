@@ -14,7 +14,8 @@ import java.io.File
  *   锁内不可绕过的原子操作；
  * - **版本**：读路径先过 [SchemaMigrator]（缺 `schemaVersion` 按 1，超前/缺迁移链抛
  *   `SchemaException`，不当作损坏）；写路径统一追加 `schemaVersion`，历史 `version`
- *   字段由 codec 原样保留（v1.7.1 可回退读取）；
+ *   字段由 codec 原样保留（v1.7.1 可回退读取）；首次覆盖 v1.7.1 旧文件前先留原样
+ *   `<name>.bak`（C3，只留最早一份，失败不阻断写盘）；
  * - **损坏**：文件存在但无法解析 → 先保留 `.corrupt` 副本，再抛 [CorruptDataException]；
  *   怎么处理（失败还是重置）由仓库层决定（R-A），store 不内置策略；
  * - **原子写**：文本走 [AtomicFiles]（`.tmp` + fsync + rename）。
@@ -74,8 +75,27 @@ class JsonStore<T>(
     }
 
     private fun writeLocked(value: T) {
+        backupLegacyOnce()
         val root = codec.encode(value)
         root.put(SchemaMigrator.KEY, schema.currentVersion)
         AtomicFiles.writeText(file, root.toString())
+    }
+
+    /**
+     * C3 覆盖安装回退保险：首次写回磁盘上的旧版文件（v1.7.1 无 `schemaVersion`，或
+     * schema 版本低于当前、需要迁移）前，先留一份原样 `<name>.bak`。
+     * `.bak` 已存在则跳过（保留最早那份，幂等）；v2 自己写出的文件不会触发备份。
+     */
+    private fun backupLegacyOnce() {
+        if (!file.exists()) return
+        val backup = File(file.parentFile, file.name + AtomicFiles.BACKUP_SUFFIX)
+        if (backup.exists()) return
+        val legacy = try {
+            val root = JSONObject(file.readText())
+            !root.has(SchemaMigrator.KEY) || schema.versionOf(root) != schema.currentVersion
+        } catch (t: Throwable) {
+            true
+        }
+        if (legacy) AtomicFiles.preserveBackup(file)
     }
 }

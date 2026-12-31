@@ -267,4 +267,61 @@ class JsonStoreTest {
         assertNotNull(s.read())
         assertTrue(nested.exists())
     }
+
+    @Test
+    fun `首次写回 v1 旧文件前保留原样 bak 且只保留最早一份`() {
+        val legacy = JSONObject()
+            .put("version", 1)
+            .put("items", JSONArray(listOf("old")))
+            .toString()
+        file.writeText(legacy)
+        val s = store()
+
+        s.write(Doc(items = listOf("new")))
+        val bak = File(dir, "doc.json.bak")
+        assertTrue(bak.exists())
+        assertEquals(legacy, bak.readText())
+        assertEquals(listOf("new"), s.read()!!.items)
+        assertEquals(1, JSONObject(file.readText()).getInt("schemaVersion"))
+
+        // 第二次写不改写最早那份 .bak，也不遗留 .tmp
+        s.write(Doc(items = listOf("newer")))
+        assertEquals(legacy, bak.readText())
+        assertFalse(File(dir, "doc.json.bak.tmp").exists())
+    }
+
+    @Test
+    fun `v2 自己写出的文件不生成 bak`() {
+        val s = store()
+        s.write(Doc(items = listOf("a")))
+        s.write(Doc(items = listOf("b")))
+        assertFalse(File(dir, "doc.json.bak").exists())
+    }
+
+    @Test
+    fun `只读旧文件不会生成 bak`() {
+        file.writeText(JSONObject().put("version", 1).put("items", JSONArray(listOf("old"))).toString())
+        assertEquals(listOf("old"), store().read()!!.items)
+        assertFalse(File(dir, "doc.json.bak").exists())
+    }
+
+    @Test
+    fun `低于当前 schema 的旧版本文件写回前同样备份`() {
+        val legacy = JSONObject()
+            .put("version", 1)
+            .put("schemaVersion", 1)
+            .put("items", JSONArray(listOf("raw")))
+            .toString()
+        file.writeText(legacy)
+        val schema = SchemaMigrator(
+            currentVersion = 2,
+            steps = listOf(SchemaStep(1, 2) { root -> root.put("items", JSONArray(listOf("migrated"))) }),
+        )
+        val s = store(schema = schema)
+        val read = s.read()!!
+        assertEquals(listOf("migrated"), read.items)
+        s.write(read)
+        assertEquals(legacy, File(dir, "doc.json.bak").readText())
+        assertEquals(2, JSONObject(file.readText()).getInt("schemaVersion"))
+    }
 }

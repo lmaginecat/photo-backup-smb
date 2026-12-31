@@ -28,6 +28,9 @@ object AtomicFiles {
 
     const val CORRUPT_SUFFIX = ".corrupt"
 
+    /** 覆盖旧版数据文件前保留的原样备份后缀（C3 覆盖安装可回退用）。 */
+    const val BACKUP_SUFFIX = ".bak"
+
     fun writeText(file: File, text: String) {
         val dir = file.absoluteFile.parentFile
             ?: throw IOException("无法定位目录：${file.path}")
@@ -81,6 +84,38 @@ object AtomicFiles {
         runCatching {
             val backup = File(file.parentFile, file.name + CORRUPT_SUFFIX)
             if (!backup.exists()) file.copyTo(backup)
+        }
+    }
+
+    /**
+     * 覆盖 v1.7.1 旧数据文件前留一份原样字节备份 `<name>.bak`（C3：覆盖安装后可回退）。
+     *
+     * - 只保留最早的一份：`.bak` 已存在时直接返回，不覆盖；
+     * - 字节级复制（不经过 parse/encode，保证「原样」），走 `.tmp` + fsync + rename 防半截备份；
+     * - 备份失败（磁盘满/无权限）返回 null 且不抛错：调用方照常写盘——v2 写出的文件
+     *   v1.7.1 仍可读，备份只是回退保险，不能阻断正常保存。
+     */
+    fun preserveBackup(file: File): File? {
+        if (!file.exists()) return null
+        val backup = File(file.parentFile, file.name + BACKUP_SUFFIX)
+        if (backup.exists()) return backup
+        val tmp = File(file.parentFile, backup.name + ".tmp")
+        try {
+            file.inputStream().use { input ->
+                FileOutputStream(tmp).use { out ->
+                    input.copyTo(out)
+                    out.fd.sync()
+                }
+            }
+            try {
+                Files.move(tmp.toPath(), backup.toPath())
+            } catch (e: Exception) {
+                Files.move(tmp.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            return backup
+        } catch (t: Throwable) {
+            tmp.delete()
+            return null
         }
     }
 }
