@@ -78,14 +78,39 @@ object RemoteVerifier {
         listAll: (Set<String>) -> Map<String, DirListing>,
     ): Result {
         if (entries.isEmpty()) return Result(emptyList(), 0, 0, false)
-
         val base = remoteBase.trim().trim('/')
-        val byDir = entries.groupBy { RemotePath.join(base, RemotePath.subDir(layout, it.lastModified)) }
+        val byDir = groupByDir(entries, base, layout)
+        return compute(base, byDir, listAll(byDir.keys))
+    }
+
+    /**
+     * 与 [verifyAll] 语义相同，但允许 [listAll] 挂起（v2 引擎用协程并行列目录）。
+     * 收不同名方法避免 JVM 签名擦除冲突。
+     */
+    suspend fun verifyAllSuspend(
+        entries: List<Entry>,
+        remoteBase: String,
+        layout: Layout,
+        listAll: suspend (Set<String>) -> Map<String, DirListing>,
+    ): Result {
+        if (entries.isEmpty()) return Result(emptyList(), 0, 0, false)
+        val base = remoteBase.trim().trim('/')
+        val byDir = groupByDir(entries, base, layout)
+        return compute(base, byDir, listAll(byDir.keys))
+    }
+
+    private fun groupByDir(entries: List<Entry>, base: String, layout: Layout): Map<String, List<Entry>> =
+        entries.groupBy { RemotePath.join(base, RemotePath.subDir(layout, it.lastModified)) }
+
+    private fun compute(
+        base: String,
+        byDir: Map<String, List<Entry>>,
+        listings: Map<String, DirListing>,
+    ): Result {
         val missing = ArrayList<String>()
         var checked = 0
         var unknown = 0
         var baseMissing = false
-        val listings = listAll(byDir.keys)
 
         for ((dir, items) in byDir) {
             when (val listing = listings[dir] ?: DirListing.Unknown) {
