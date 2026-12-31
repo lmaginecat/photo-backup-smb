@@ -39,10 +39,8 @@ import com.dsh.photobak.core.state.RunCoordinator
 import com.dsh.photobak.core.state.RunState
 import com.dsh.photobak.smb.SmbClient
 import com.google.android.material.color.MaterialColors
-import com.dsh.photobak.util.BackupEvents
 import com.dsh.photobak.util.BackupState
 import com.dsh.photobak.util.Formats
-import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.LogDiff
 import com.dsh.photobak.util.PermissionReport
 import com.dsh.photobak.domain.run.RunGateDecision
@@ -56,6 +54,11 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
+
+    /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
+    private val logs
+        get() = appContainer.logs
+
 
     /** 容器持有的运行协调器（实时状态 / 排队集合），替代 v1 的全局 RunStatus。 */
     private val runCtl: RunCoordinator
@@ -101,7 +104,7 @@ class MainActivity : AppCompatActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (!granted) LogBus.log("未授予通知权限，前台服务通知可能不显示")
+        if (!granted) logs.log("未授予通知权限，前台服务通知可能不显示")
         refreshPermissions()
     }
 
@@ -110,7 +113,7 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val denied = result.filterValues { !it }.keys
         if (denied.isNotEmpty()) {
-            LogBus.log("相册权限未全部授予：${denied.joinToString()}")
+            logs.log("相册权限未全部授予：${denied.joinToString()}")
         }
         refreshPermissions()
     }
@@ -119,7 +122,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
         if (result.values.none { it }) {
-            LogBus.log("未授予定位权限：任务绑定 Wi-Fi 后无法读取当前 Wi-Fi 名称")
+            logs.log("未授予定位权限：任务绑定 Wi-Fi 后无法读取当前 Wi-Fi 名称")
         }
         refreshPermissions()
     }
@@ -137,7 +140,7 @@ class MainActivity : AppCompatActivity() {
         bindActions()
         refreshPermissions()
         bindLogScroll()
-        LogBus.log("界面已启动 · v${versionName()} · Android ${Build.VERSION.RELEASE}")
+        logs.log("界面已启动 · v${versionName()} · Android ${Build.VERSION.RELEASE}")
         collectLogs()
         collectBackupEvents()
         collectRunState()
@@ -161,7 +164,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: CorruptDataException) {
             return
         }
-        val store = DedupPendingStore(this)
+        val store = DedupPendingStore(this, logs::log)
         val pending = store.loadValid(profiles) ?: return
         val profile = profiles.firstOrNull { it.id == pending.profileId } ?: return
 
@@ -173,7 +176,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("确认清理 ${pending.deleteCount} 项") { _, _ ->
                 dedupDialogShowing = false
                 store.approve(pending.profileId, pending.deleteCount)
-                LogBus.log("用户已确认去重清理 ${pending.deleteCount} 项（${pending.profileName}），开始执行")
+                logs.log("用户已确认去重清理 ${pending.deleteCount} 项（${pending.profileName}），开始执行")
                 runGuarded(RunGateDecision.Entry.SINGLE) {
                     BackupService.startProfile(this, pending.profileId)
                     toast("已确认，开始清理重复副本")
@@ -182,7 +185,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("暂不清理") { _, _ ->
                 dedupDialogShowing = false
                 store.clearPending()
-                LogBus.log("用户选择暂不清理重复副本（${pending.profileName}），本轮不删除任何文件")
+                logs.log("用户选择暂不清理重复副本（${pending.profileName}），本轮不删除任何文件")
                 toast("已暂不清理；下次执行时重新评估")
             }
             .setOnDismissListener { dedupDialogShowing = false }
@@ -203,9 +206,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        LogBus.log("==== 检测到上次崩溃记录，以下为最后 60 行 ====")
-        text.lines().filter { it.isNotBlank() }.takeLast(60).forEach { LogBus.log(it) }
-        LogBus.log("==== 崩溃记录结束 ====")
+        logs.log("==== 检测到上次崩溃记录，以下为最后 60 行 ====")
+        text.lines().filter { it.isNotBlank() }.takeLast(60).forEach { logs.log(it) }
+        logs.log("==== 崩溃记录结束 ====")
         toast("已载入上次崩溃日志，见下方")
 
         // 只展示一次，避免每次启动都刷屏；原文件改名留档
@@ -255,7 +258,7 @@ class MainActivity : AppCompatActivity() {
 
         runGuarded(RunGateDecision.Entry.APP_OPEN) {
             BackupService.startBatch(this, profiles.map { it.id }, BackupService.TRIGGER_ON_APP_OPEN)
-            LogBus.log(
+            logs.log(
                 "打开 App 自动执行 ${profiles.size} 个任务：" +
                     profiles.joinToString("、") { it.name }
             )
@@ -271,7 +274,7 @@ class MainActivity : AppCompatActivity() {
         binding.swAutoStart.isChecked = store.autoStart
         if (store.passwordLost) {
             // 密钥丢失/密文损坏：明确提示用户重填，不要让人以为"密码自己没了"
-            LogBus.log("已保存的 SMB 密码无法解密（密钥可能已丢失），请重新输入密码并保存")
+            logs.log("已保存的 SMB 密码无法解密（密钥可能已丢失），请重新输入密码并保存")
             toast("已保存的密码无法解密，请重新输入并保存")
         }
     }
@@ -293,7 +296,7 @@ class MainActivity : AppCompatActivity() {
             }
             store.saveConnection(connection)
             toast("连接信息已保存")
-            LogBus.log("连接信息已保存：${connection.host}/${connection.share}")
+            logs.log("连接信息已保存：${connection.host}/${connection.share}")
             renderProfiles()
         }
 
@@ -304,7 +307,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             runSmbTask("测试连接") {
-                val client = SmbClient(connection)
+                val client = SmbClient(connection, logs::log)
                 val shares = client.listShares()
                 val share = client.resolveShare()
                 "连接成功\n共享列表：${shares.joinToString(", ")}\n当前使用：$share"
@@ -320,9 +323,9 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 binding.btnDetect.isEnabled = false
                 val shares = withContext(Dispatchers.IO) {
-                    runCatching { SmbClient(connection).listShares() }
+                    runCatching { SmbClient(connection, logs::log).listShares() }
                         .getOrElse {
-                            LogBus.log("检测共享失败：${SmbErrors.describe(it).text}")
+                            logs.log("检测共享失败：${SmbErrors.describe(it).text}")
                             emptyList()
                         }
                 }
@@ -368,7 +371,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnTopStop.setOnClickListener {
             if (runCtl.live.value == null) return@setOnClickListener
             BackupService.requestStop(this)
-            LogBus.log("已请求停止当前备份（已上传的保留，未传的留待下次）")
+            logs.log("已请求停止当前备份（已上传的保留，未传的留待下次）")
         }
 
         binding.swService.setOnCheckedChangeListener { _, checked ->
@@ -546,7 +549,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { LanScanner.scan(this@MainActivity) }
-                    .onFailure { LogBus.log("局域网扫描失败：${SmbErrors.describe(it).text}") }
+                    .onFailure { logs.log("局域网扫描失败：${SmbErrors.describe(it).text}") }
                     .getOrNull()
             }
             scanningLan = false
@@ -556,7 +559,7 @@ class MainActivity : AppCompatActivity() {
                 showDialog("扫描局域网", "扫描失败，请稍后重试")
                 return@launch
             }
-            LogBus.log(
+            logs.log(
                 "局域网扫描：本机 ${result.localIp ?: "未知"}，mDNS ${result.mdnsHosts.size} 个，445 端口 ${result.portHosts.size} 个"
             )
             if (result.hosts.isEmpty()) {
@@ -576,7 +579,7 @@ class MainActivity : AppCompatActivity() {
                     val host = result.hosts[which]
                     binding.etHost.setText(host)
                     toast("已填入 $host，请点「检测共享名」")
-                    LogBus.log("已选择局域网服务器：$host")
+                    logs.log("已选择局域网服务器：$host")
                 }
                 .setNegativeButton("取消", null)
                 .show()
@@ -645,13 +648,13 @@ class MainActivity : AppCompatActivity() {
                 try {
                     profileStore.setAutoEnabled(profile.id, checked)
                 } catch (t: Throwable) {
-                    LogBus.log("自动备份开关保存失败：${t.javaClass.simpleName} ${t.message}")
+                    logs.log("自动备份开关保存失败：${t.javaClass.simpleName} ${t.message}")
                     toast("保存失败：任务配置无法写入，请检查存储空间")
                     // 以磁盘为准重建卡片，避免开关停在"看起来已生效"的状态
                     renderProfiles()
                     return@setOnCheckedChangeListener
                 }
-                LogBus.log("任务「${profile.name}」自动备份：${if (checked) "开启" else "关闭"}")
+                logs.log("任务「${profile.name}」自动备份：${if (checked) "开启" else "关闭"}")
                 runCatching { ScheduleWorker.ensureScheduled(this) }
                 if (checked && !store.serviceEnabled) {
                     toast("已加入自动备份，别忘了打开「启用后台自动备份」")
@@ -690,7 +693,7 @@ class MainActivity : AppCompatActivity() {
     /**
      * 订阅运行中的实时进度。
      *
-     * 以前界面只在 `BackupEvents.finishedAt`（结束）时刷新一次，所以一个几百 MB
+     * 以前界面只在 `appContainer.finished.finishedAt`（结束）时刷新一次，所以一个几百 MB
      * 的视频传了两分钟，卡片仍然写着「空闲」——用户以为任务没跑。
      * 现在状态由 [RunCoordinator] 以 150ms 节流推送，卡片和顶部状态卡跟着走。
      */
@@ -890,7 +893,7 @@ class MainActivity : AppCompatActivity() {
             val decision = RunGateDecision.decide(reachable, entry)
             if (!decision.allowed) {
                 toast(decision.message)
-                LogBus.log(decision.message)
+                logs.log(decision.message)
                 return@launch
             }
             action()
@@ -933,7 +936,7 @@ class MainActivity : AppCompatActivity() {
                 "已开始执行 ${targets.size} 个任务，进度见通知与日志"
             }
             toast(message)
-            LogBus.log(message)
+            logs.log(message)
         }
     }
 
@@ -981,7 +984,7 @@ class MainActivity : AppCompatActivity() {
                     runGuarded(RunGateDecision.Entry.SINGLE) {
                         BackupService.startProfile(this, profileId, full = true)
                         toast(queueText(profile.name, busy))
-                        LogBus.log(queueText(profile.name, busy))
+                        logs.log(queueText(profile.name, busy))
                     }
                 }
                 .setNegativeButton("取消", null)
@@ -992,7 +995,7 @@ class MainActivity : AppCompatActivity() {
         runGuarded(RunGateDecision.Entry.SINGLE) {
             BackupService.startProfile(this, profileId)
             toast(queueText(profile.name, busy))
-            LogBus.log(queueText(profile.name, busy))
+            logs.log(queueText(profile.name, busy))
         }
     }
 
@@ -1020,11 +1023,11 @@ class MainActivity : AppCompatActivity() {
                 try {
                     profileStore.delete(profile.id)
                 } catch (t: Throwable) {
-                    LogBus.log("删除任务失败：${t.javaClass.simpleName} ${t.message}")
+                    logs.log("删除任务失败：${t.javaClass.simpleName} ${t.message}")
                     toast("删除失败：任务配置无法写入，请检查存储空间")
                     return@setPositiveButton
                 }
-                LogBus.log(
+                logs.log(
                     if (running) "任务已删除（执行中的这一轮会继续跑完）：${profile.name}"
                     else "任务已删除：${profile.name}"
                 )
@@ -1043,7 +1046,7 @@ class MainActivity : AppCompatActivity() {
                 runCatching { block() }.getOrElse { "操作失败：${SmbErrors.describe(it).withDetail}" }
             }
             binding.btnTest.isEnabled = true
-            LogBus.log(message.replace("\n", " | "))
+            logs.log(message.replace("\n", " | "))
             showDialog(title, message)
         }
     }
@@ -1051,7 +1054,7 @@ class MainActivity : AppCompatActivity() {
     private fun collectLogs() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                LogBus.lines.collect { lines -> renderLogs(lines) }
+                logs.lines.collect { lines -> renderLogs(lines) }
             }
         }
     }
@@ -1175,7 +1178,7 @@ class MainActivity : AppCompatActivity() {
     private fun collectBackupEvents() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                BackupEvents.finishedAt.drop(1).collect {
+                appContainer.finished.finishedAt.drop(1).collect {
                     refreshStatus()
                     renderProfiles()
                     checkPendingDedup()
@@ -1256,7 +1259,7 @@ class MainActivity : AppCompatActivity() {
      * 并写明原文件与 .corrupt 副本都在——数据没有被清空，后续操作也不会把它覆盖成空。
      */
     private fun reportCorrupt(what: String, error: Throwable) {
-        LogBus.log("${what}读取失败：${error.javaClass.simpleName} ${error.message}")
+        logs.log("${what}读取失败：${error.javaClass.simpleName} ${error.message}")
         if (!corruptNotified) {
             corruptNotified = true
             toast("${what}已损坏（原文件与 .corrupt 副本已保留）")

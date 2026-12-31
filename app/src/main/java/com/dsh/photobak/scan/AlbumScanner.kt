@@ -6,7 +6,6 @@ import android.net.Uri
 import android.provider.MediaStore
 import com.dsh.photobak.data.Album
 import com.dsh.photobak.data.SourceFile
-import com.dsh.photobak.util.LogBus
 
 /**
  * 相册（MediaStore bucket）枚举与内容扫描。
@@ -20,7 +19,7 @@ import com.dsh.photobak.util.LogBus
  * 旧版本需要 READ_EXTERNAL_STORAGE。缺权限时 query 会抛 SecurityException，
  * 这里不吞掉，交给界面提示用户授权或改用目录模式。
  */
-class AlbumScanner(private val context: Context) {
+class AlbumScanner(private val context: Context, private val log: (String) -> Unit = {}) {
 
     /**
      * 用字面量而不是 `COL_BUCKET_ID`：后者是 API 29 才加的
@@ -59,7 +58,7 @@ class AlbumScanner(private val context: Context) {
         runCatching {
             collect(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, isVideo = true, into = aggregator)
         }.onFailure { error ->
-            LogBus.log("读取视频失败，相册数量仅统计图片：${error.javaClass.simpleName} ${error.message}")
+            log("读取视频失败，相册数量仅统计图片：${error.javaClass.simpleName} ${error.message}")
         }
 
         return aggregator.build().map { it.toAlbum() }
@@ -136,7 +135,7 @@ class AlbumScanner(private val context: Context) {
         collectKeys(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
         runCatching { collectKeys(MediaStore.Video.Media.EXTERNAL_CONTENT_URI) }
             .onFailure { error ->
-                LogBus.log("读取视频失败，已备份进度仅统计图片：${error.javaClass.simpleName} ${error.message}")
+                log("读取视频失败，已备份进度仅统计图片：${error.javaClass.simpleName} ${error.message}")
             }
         return out
     }

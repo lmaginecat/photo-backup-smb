@@ -8,7 +8,6 @@ import com.dsh.photobak.data.SourceFile
 import com.dsh.photobak.domain.plan.StallGuard
 import com.dsh.photobak.util.BackupVerify
 import com.dsh.photobak.util.DirListing
-import com.dsh.photobak.util.LogBus
 
 /**
  * jcifs-ng 封装（SMB2/SMB3，禁用 SMB1）的对外外观。
@@ -16,9 +15,9 @@ import com.dsh.photobak.util.LogBus
  * 内部已拆为三层：[SmbGateway]（连接/URL/缓存/共享解析）、[SmbReader]（只读）、
  * [SmbWriter]（上传/删除/移动）。本类只做签名转接，保持 v1.7.1 的公开 API 不变。
  */
-class SmbClient(private val connection: SmbConnection) {
+class SmbClient(private val connection: SmbConnection, private val log: (String) -> Unit = {}) {
 
-    private val gateway = SmbGateway(connection, JcifsSmbFs(connection)) { LogBus.log(it) }
+    private val gateway = SmbGateway(connection, JcifsSmbFs(connection)) { log(it) }
     private val reader = SmbReader(gateway)
     private val writer = SmbWriter(gateway, reader)
 

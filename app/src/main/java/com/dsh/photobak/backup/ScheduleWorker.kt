@@ -10,7 +10,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.ProfileStore
-import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.appContainer
 import com.dsh.photobak.domain.schedule.ScheduleWindow
 import kotlinx.coroutines.CancellationException
 import java.time.Duration
@@ -47,7 +47,7 @@ class ScheduleWorker(
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            LogBus.log("定时窗口任务异常：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
+            applicationContext.appContainer.logs.log("定时窗口任务异常：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
             ensureScheduled(applicationContext)
             Result.retry()
         }

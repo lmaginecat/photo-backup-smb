@@ -1,5 +1,6 @@
 package com.dsh.photobak.ui
 
+import com.dsh.photobak.appContainer
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -23,7 +24,6 @@ import com.dsh.photobak.databinding.ItemAlbumBinding
 import com.dsh.photobak.scan.AlbumScanner
 import com.dsh.photobak.domain.album.AlbumProgress
 import com.dsh.photobak.util.IndexScope
-import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.Thumbnails
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -39,6 +39,11 @@ import kotlinx.coroutines.withContext
  * 属运行时权限：拒绝时不做静默失败，明确提示可以改用「选择目录」。
  */
 class AlbumPickerActivity : AppCompatActivity() {
+
+    /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
+    private val logs
+        get() = appContainer.logs
+
 
     private lateinit var binding: ActivityAlbumPickerBinding
     private var includeVideos = false
@@ -117,7 +122,7 @@ class AlbumPickerActivity : AppCompatActivity() {
             // 统计始终包含图片和视频：相册预览要反映相册真实内容，
             // 任务是否备份视频由 ProfileActivity 的开关决定，不在这里裁剪。
             val result = withContext(Dispatchers.IO) {
-                runCatching { AlbumScanner(this@AlbumPickerActivity).listAlbums() }
+                runCatching { AlbumScanner(this@AlbumPickerActivity, logs::log).listAlbums() }
             }
             binding.pbLoading.visibility = View.GONE
 
@@ -134,7 +139,7 @@ class AlbumPickerActivity : AppCompatActivity() {
                     render(albums, progress)
                 }
             }.onFailure { error ->
-                LogBus.log("读取相册失败：${error.javaClass.simpleName} ${error.message}")
+                logs.log("读取相册失败：${error.javaClass.simpleName} ${error.message}")
                 binding.tvEmpty.text = when (error) {
                     is SecurityException -> "没有相册读取权限，请重新授权"
                     else -> "读取相册失败：${error.message ?: error.javaClass.simpleName}"
@@ -160,10 +165,10 @@ class AlbumPickerActivity : AppCompatActivity() {
         val keysByProfile = HashMap<String, Set<String>>()
         for (p in profiles) {
             keysByProfile[p.id] = runCatching {
-                BackupIndex(this, p.id, IndexScope.of(p)).keys()
+                BackupIndex(this, p.id, IndexScope.of(p), logs::log).keys()
             }.getOrDefault(emptySet())
         }
-        val scanned = runCatching { AlbumScanner(this).indexKeysByBucket() }.getOrElse { emptyMap() }
+        val scanned = runCatching { AlbumScanner(this, logs::log).indexKeysByBucket() }.getOrElse { emptyMap() }
         val out = HashMap<Long, AlbumProgress.Result>()
         for (album in albums) {
             val list = byAlbum[album.bucketId] ?: continue

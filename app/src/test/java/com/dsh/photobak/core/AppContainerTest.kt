@@ -37,4 +37,28 @@ class AppContainerTest {
         val started = container.runState.live.value!!.fileStartedAt
         assertTrue(started in before..after)
     }
+
+    @Test
+    fun `容器为每个实例提供独立的日志总线与完成信号`() {
+        val a = AppContainer(clock = { 1_000L })
+        val b = AppContainer(clock = { 2_000L })
+        assertNotSame(a.logs, b.logs)
+        assertNotSame(a.finished, b.finished)
+
+        a.logs.log("仅 a 可见")
+        assertTrue(b.logs.lines.value.isEmpty())
+        assertEquals(1, a.logs.lines.value.size)
+
+        a.finished.notifyFinished()
+        assertEquals(1_000L, a.finished.finishedAt.value)
+        assertEquals(0L, b.finished.finishedAt.value)
+    }
+
+    @Test
+    fun `日志 sink 收到原始消息`() {
+        val got = ArrayList<String>()
+        val container = AppContainer(clock = { 0L }, logSink = { got += it })
+        container.logs.log("raw-message")
+        assertEquals(listOf("raw-message"), got)
+    }
 }

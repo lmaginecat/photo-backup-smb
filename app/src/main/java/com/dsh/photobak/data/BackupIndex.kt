@@ -6,7 +6,6 @@ import com.dsh.photobak.data.codec.IndexDocument
 import com.dsh.photobak.data.storage.JsonStore
 import com.dsh.photobak.data.storage.StoreLocks
 import com.dsh.photobak.util.IndexScope
-import com.dsh.photobak.util.LogBus
 import java.io.File
 
 /**
@@ -26,18 +25,21 @@ class BackupIndex internal constructor(
     /** 见 [IndexScope]：源/目标/结构变了，旧清单必须作废。 */
     private val scope: String = "",
     locks: StoreLocks = StoreLocks.default,
+    private val log: (String) -> Unit = {},
 ) {
 
     constructor(
         context: Context,
         profileId: String,
         scope: String = "",
+        log: (String) -> Unit = {},
     ) : this(
         File(
             context.applicationContext.filesDir,
             "backup-index-${profileId.ifBlank { "default" }}.json"
         ),
         scope,
+        log = log,
     )
 
     private val store = JsonStore(file, IndexCodec, locks = locks)
@@ -58,7 +60,7 @@ class BackupIndex internal constructor(
             entries.clear()
             dirty = true
             runCatching {
-                LogBus.log("增量索引损坏，已保留 ${file.name}${AtomicFiles.CORRUPT_SUFFIX}，本轮按首次备份处理")
+                log("增量索引损坏，已保留 ${file.name}${AtomicFiles.CORRUPT_SUFFIX}，本轮按首次备份处理")
             }
             return
         } ?: return
@@ -72,7 +74,7 @@ class BackupIndex internal constructor(
                 entries.clear()
                 dirty = true
                 runCatching {
-                    LogBus.log("任务配置已变更（备份源/目标目录/保存类型），增量清单已重置，本轮按首次备份处理")
+                    log("任务配置已变更（备份源/目标目录/保存类型），增量清单已重置，本轮按首次备份处理")
                 }
             } else if ((document.scope.isBlank() && scope.isNotBlank()) || document.legacy) {
                 // 老清单没有签名/没有哈希：接管它，下次 flush 补写，避免升级后全量重传
@@ -80,7 +82,7 @@ class BackupIndex internal constructor(
             }
             Unit
         }.onFailure {
-            runCatching { LogBus.log("索引读取失败：${it.message}") }
+            runCatching { log("索引读取失败：${it.message}") }
         }
     }
 

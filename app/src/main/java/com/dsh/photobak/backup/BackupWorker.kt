@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
-import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.appContainer
 import kotlinx.coroutines.CancellationException
 
 /**
@@ -30,7 +30,7 @@ class BackupWorker(
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            LogBus.log("定时任务异常：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
+            applicationContext.appContainer.logs.log("定时任务异常：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
             Result.retry()
         }
     }

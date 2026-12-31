@@ -37,12 +37,10 @@ import com.dsh.photobak.smb.RemoteScan
 import com.dsh.photobak.smb.SmbClient
 import com.dsh.photobak.smb.SmbEntry
 import com.dsh.photobak.smb.UploadResult
-import com.dsh.photobak.util.BackupEvents
 import com.dsh.photobak.util.DedupLedger
 import com.dsh.photobak.util.DedupPending
 import com.dsh.photobak.util.DirListing
 import com.dsh.photobak.util.IndexScope
-import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.WifiSsid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -60,10 +58,11 @@ import java.time.LocalDateTime
 internal class AndroidEngineSmb(
     context: Context,
     connection: SmbConnection,
+    log: (String) -> Unit = {},
 ) : EngineSmb {
 
     private val resolver = context.applicationContext.contentResolver
-    private val client = SmbClient(connection)
+    private val client = SmbClient(connection, log)
 
     override fun resolveShare(): String = client.resolveShare()
 
@@ -190,10 +189,14 @@ internal fun checkConditions(context: Context, profile: BackupProfile): String? 
     return null
 }
 
-private fun scanToEngine(context: Context, profile: BackupProfile): List<EngineFile> {
+private fun scanToEngine(
+    context: Context,
+    profile: BackupProfile,
+    log: (String) -> Unit,
+): List<EngineFile> {
     val files: List<SourceFile> = when (profile.sourceKind) {
-        SourceKind.ALBUM -> AlbumScanner(context).scan(profile.albumId, profile.includeVideos)
-        SourceKind.FOLDER -> SourceScanner(context).scan(
+        SourceKind.ALBUM -> AlbumScanner(context, log).scan(profile.albumId, profile.includeVideos)
+        SourceKind.FOLDER -> SourceScanner(context, log).scan(
             Uri.parse(profile.sourceTreeUri), profile.includeVideos
         )
     }
@@ -216,29 +219,31 @@ private fun scanToEngine(context: Context, profile: BackupProfile): List<EngineF
 internal fun buildAndroidEngineDeps(context: Context, connection: SmbConnection): EngineDeps {
     val app = context.applicationContext
     val run = app.appContainer.run
+    val logs = app.appContainer.logs
+    val emitLog: (String) -> Unit = { message -> logs.log(message) }
     return EngineDeps(
-        smbFactory = { AndroidEngineSmb(app, connection) },
+        smbFactory = { AndroidEngineSmb(app, connection, emitLog) },
         indexFactory = { profile ->
-            AndroidEngineIndex(BackupIndex(app, profile.id, IndexScope.of(profile)))
+            AndroidEngineIndex(BackupIndex(app, profile.id, IndexScope.of(profile), emitLog))
         },
-        ledger = AndroidEngineLedger(DedupStore(app)),
+        ledger = AndroidEngineLedger(DedupStore(app, emitLog)),
         history = object : EngineHistory {
             override fun add(record: BackupRecord) { HistoryStore(app).add(record) }
             override fun update(record: BackupRecord) { HistoryStore(app).update(record) }
         },
         fileLogs = object : EngineFileLogs {
-            override fun appendAll(logs: List<FileLog>) { FileLogStore(app).appendAll(logs) }
+            override fun appendAll(logs: List<FileLog>) { FileLogStore(app, emitLog).appendAll(logs) }
         },
         dedupPending = object : EngineDedupPending {
             override fun consumeApproval(profileId: String, count: Int, now: Long): Boolean =
-                DedupPendingStore(app).consumeApproval(profileId, count, now)
+                DedupPendingStore(app, emitLog).consumeApproval(profileId, count, now)
 
             override fun save(pending: DedupPending) {
-                DedupPendingStore(app).save(pending)
+                DedupPendingStore(app, emitLog).save(pending)
             }
         },
-        scan = { profile -> scanToEngine(app, profile) },
-        albumExists = { profile -> AlbumScanner(app).albumExists(profile.albumId) },
+        scan = { profile -> scanToEngine(app, profile, emitLog) },
+        albumExists = { profile -> AlbumScanner(app, emitLog).albumExists(profile.albumId) },
         checkConditions = { profile -> checkConditions(app, profile) },
         findProfile = { id ->
             try {
@@ -250,8 +255,8 @@ internal fun buildAndroidEngineDeps(context: Context, connection: SmbConnection)
         saveShare = { resolved -> ConfigStore(app).saveConnection(connection.copy(share = resolved)) },
         tracker = CoordinatorTracker(run),
         control = CoordinatorControl(run),
-        log = { message -> LogBus.log(message) },
-        onFinished = { BackupEvents.notifyFinished() },
+        log = emitLog,
+        onFinished = { app.appContainer.finished.notifyFinished() },
         clock = { System.currentTimeMillis() },
         delayMs = { ms -> delay(ms) },
         ioDispatcher = Dispatchers.IO,

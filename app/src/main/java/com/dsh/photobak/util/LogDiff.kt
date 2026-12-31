@@ -3,7 +3,7 @@ package com.dsh.photobak.util
 /**
  * 日志增量计算。
  *
- * [com.dsh.photobak.util.LogBus] 每次推送的是「最近 N 行的全量列表」，
+ * [com.dsh.photobak.core.log.LogStore] 每次推送的是「最近 N 行的全量列表」，
  * 界面要把它渲染到一个可滚动的 TextView 里。若每次都整体 setText，
  * 滚动位置会被打回顶部，再被拽回底部——备份时每秒几行，看起来就是日志框
  * 在反复上下滑动。所以这里只算出「新增了哪几行」，让界面 append。
@@ -14,8 +14,8 @@ package com.dsh.photobak.util
 object LogDiff {
 
     /**
-     * @param shown 已经渲染出来的行（可能比 LogBus 的列表更长，因为界面自己留得更多）
-     * @param incoming LogBus 刚推送的全量列表
+     * @param shown 已经渲染出来的行（可能比 LogStore 的列表更长，因为界面自己留得更多）
+     * @param incoming LogStore 刚推送的全量列表
      * @return 需要追加的行；返回 null 表示必须整体重设
      */
     fun delta(shown: List<String>, incoming: List<String>): List<String>? {

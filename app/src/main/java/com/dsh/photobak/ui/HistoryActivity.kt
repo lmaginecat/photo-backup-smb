@@ -23,7 +23,6 @@ import com.dsh.photobak.util.HistoryFilter
 import com.dsh.photobak.util.HistoryFiltering
 import com.dsh.photobak.util.HistoryRefresh
 import com.dsh.photobak.util.HistoryRendering
-import com.dsh.photobak.util.LogBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,6 +39,11 @@ import kotlinx.coroutines.withContext
  * 3. 首屏只渲染 [HistoryRendering.INITIAL_LIMIT] 条，其余点「加载更多」增量渲染。
  */
 class HistoryActivity : AppCompatActivity() {
+
+    /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
+    private val logs
+        get() = appContainer.logs
+
 
     /** 容器持有的运行协调器：用于判定 RUNNING 记录是否仍属于当前正在执行的任务。 */
     private val runCtl: RunCoordinator
@@ -298,7 +302,7 @@ class HistoryActivity : AppCompatActivity() {
                     HistoryStore(this).clear()
                 } catch (t: Throwable) {
                     // 删除失败时保留界面现状，不能假装已清空
-                    LogBus.log("清空备份记录失败：${t.javaClass.simpleName} ${t.message}")
+                    logs.log("清空备份记录失败：${t.javaClass.simpleName} ${t.message}")
                     Toast.makeText(this, "清空失败：无法写入存储", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }

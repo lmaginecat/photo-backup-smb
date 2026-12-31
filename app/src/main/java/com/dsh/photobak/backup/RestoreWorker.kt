@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.dsh.photobak.data.ConfigStore
-import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.appContainer
 import com.dsh.photobak.domain.run.RestorePolicy
 import kotlinx.coroutines.CancellationException
 
@@ -46,18 +46,18 @@ class RestoreWorker(
                 RestorePolicy.Action.STOP -> BackupService.stop(app)
                 RestorePolicy.Action.START_KEEPALIVE -> {
                     BackupService.startAfterGateCheck(app)
-                    LogBus.log("后台服务保活：服务器可达，重新拉起服务")
+                    app.appContainer.logs.log("后台服务保活：服务器可达，重新拉起服务")
                 }
                 RestorePolicy.Action.START_AND_RUN -> {
                     BackupService.startForNetwork(app, trigger)
-                    LogBus.log("网络恢复（$trigger）：服务器可达，拉起服务并执行一轮自动备份")
+                    app.appContainer.logs.log("网络恢复（$trigger）：服务器可达，拉起服务并执行一轮自动备份")
                 }
             }
             Result.success()
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            LogBus.log("恢复检查异常：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
+            app.appContainer.logs.log("恢复检查异常：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
             Result.retry()
         }
     }

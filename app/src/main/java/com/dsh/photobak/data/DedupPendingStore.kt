@@ -3,7 +3,6 @@ package com.dsh.photobak.data
 import android.content.Context
 import com.dsh.photobak.data.codec.DedupPendingCodec
 import com.dsh.photobak.util.DedupPending
-import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.RecycleBin
 
 /**
@@ -13,7 +12,7 @@ import com.dsh.photobak.util.RecycleBin
  * 当时展示数量」的那一轮；期间计划变大（比如又传了新副本）会再次拦截确认，避免
  * 用户在不知情的情况下删掉更多文件。
  */
-class DedupPendingStore(context: Context) {
+class DedupPendingStore(context: Context, private val log: (String) -> Unit = {}) {
 
     private val sp = context.applicationContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -73,7 +72,7 @@ class DedupPendingStore(context: Context) {
     fun loadValid(profiles: List<BackupProfile>): DedupPending? {
         val pending = load() ?: return null
         if (profiles.none { it.id == pending.profileId }) {
-            LogBus.log("去重待确认任务已不存在（${pending.profileName}），已清除提示")
+            log("去重待确认任务已不存在（${pending.profileName}），已清除提示")
             clearPending()
             return null
         }

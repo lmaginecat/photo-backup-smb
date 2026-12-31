@@ -29,7 +29,6 @@ import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.ui.MainActivity
 import com.dsh.photobak.util.FgsStopGuard
-import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.text
 import com.dsh.photobak.domain.run.TriggerPolicy
 import kotlinx.coroutines.CancellationException
@@ -52,6 +51,10 @@ class BackupService : Service() {
     /** 容器持有的运行协调器（实时状态 / 暂停闸门 / 停止闩锁），替代 v1 的全局 `RunStatus`。 */
     private val runCtl
         get() = applicationContext.appContainer.run
+
+    /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
+    private val logs
+        get() = applicationContext.appContainer.logs
 
     @Volatile
     private var running = false
@@ -137,7 +140,7 @@ class BackupService : Service() {
             val previous = photoDebounce
             if (previous != null) mainHandler.removeCallbacks(previous)
             if (previous == null) {
-                LogBus.log("相册有新内容：等待 ${PHOTO_DEBOUNCE_MS / 1000} 秒无新变化后再触发自动备份")
+                logs.log("相册有新内容：等待 ${PHOTO_DEBOUNCE_MS / 1000} 秒无新变化后再触发自动备份")
             }
             val task = Runnable {
                 photoDebounce = null
@@ -157,7 +160,7 @@ class BackupService : Service() {
         // 未进入前台"状态，系统 5 秒后会抛 ForegroundServiceDidNotStartInTimeException 杀进程。
         if (!ensureForeground()) {
             startupAborted = true
-            LogBus.log("前台服务未能进入前台，已主动停止服务")
+            logs.log("前台服务未能进入前台，已主动停止服务")
             stopSelf()
             return
         }
@@ -173,7 +176,7 @@ class BackupService : Service() {
         }.getOrDefault(false)
 
         runCatching { connectivity.registerDefaultNetworkCallback(networkCallback) }
-            .onFailure { LogBus.log("网络监听注册失败：${it.message}") }
+            .onFailure { logs.log("网络监听注册失败：${it.message}") }
 
         runCatching {
             contentResolver.registerContentObserver(
@@ -181,9 +184,9 @@ class BackupService : Service() {
                 true,
                 mediaObserver
             )
-        }.onFailure { LogBus.log("媒体监听注册失败：${it.message}") }
+        }.onFailure { logs.log("媒体监听注册失败：${it.message}") }
 
-        LogBus.log("后台服务已启动")
+        logs.log("后台服务已启动")
     }
 
     /**
@@ -205,7 +208,7 @@ class BackupService : Service() {
         foregroundReadyAt = SystemClock.elapsedRealtime()
         true
     } catch (t: Throwable) {
-        LogBus.log("前台服务启动失败：${t.javaClass.simpleName} ${t.message}")
+        logs.log("前台服务启动失败：${t.javaClass.simpleName} ${t.message}")
         false
     }
 
@@ -220,7 +223,7 @@ class BackupService : Service() {
         // 系统 5 秒超时后杀进程；不成功就不处理业务 action。
         if (foregroundReadyAt <= 0L && !ensureForeground()) {
             startupAborted = true
-            LogBus.log("前台服务仍未进入前台，已主动停止服务")
+            logs.log("前台服务仍未进入前台，已主动停止服务")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -284,11 +287,11 @@ class BackupService : Service() {
         // 暂停中的执行线程阻塞在闸门上：服务被停止（关开关 / 网络断开 / 空闲自停）时
         // 必须唤醒它并中止，否则会留下一个永远不结束的后台线程与「进行中」记录。
         if (runCtl.abortPaused()) {
-            LogBus.log("后台服务已停止：暂停中的备份将中止")
+            logs.log("后台服务已停止：暂停中的备份将中止")
         }
         runCtl.clearQueued()
         scope.cancel()
-        LogBus.log("后台服务已停止")
+        logs.log("后台服务已停止")
         super.onDestroy()
     }
 
@@ -296,12 +299,12 @@ class BackupService : Service() {
     private fun pauseRun() {
         val live = runCtl.live.value
         if (live == null) {
-            LogBus.log("当前没有正在执行的备份，忽略暂停请求")
+            logs.log("当前没有正在执行的备份，忽略暂停请求")
             scheduleIdleIfNotRunning("暂停请求")
             return
         }
         if (runCtl.pause()) {
-            LogBus.log("已暂停备份「${live.profileName}」")
+            logs.log("已暂停备份「${live.profileName}」")
         }
         synchronized(notificationLock) {
             if (runCtl.isPaused) {
@@ -314,12 +317,12 @@ class BackupService : Service() {
     private fun resumeRun() {
         val live = runCtl.live.value
         if (live == null) {
-            LogBus.log("当前没有正在执行的备份，忽略继续请求")
+            logs.log("当前没有正在执行的备份，忽略继续请求")
             scheduleIdleIfNotRunning("继续请求")
             return
         }
         if (runCtl.resume()) {
-            LogBus.log("继续备份「${live.profileName}」")
+            logs.log("继续备份「${live.profileName}」")
         }
         synchronized(notificationLock) {
             if (!runCtl.isPaused) {
@@ -338,17 +341,17 @@ class BackupService : Service() {
     private fun stopRun() {
         val live = runCtl.live.value
         if (live == null) {
-            LogBus.log("当前没有正在执行的备份，忽略停止请求")
+            logs.log("当前没有正在执行的备份，忽略停止请求")
             scheduleIdleIfNotRunning("停止请求")
             return
         }
         if (runCtl.stop()) {
-            LogBus.log("正在停止备份「${live.profileName}」：已上传的保留，未传的留待下次")
+            logs.log("正在停止备份「${live.profileName}」：已上传的保留，未传的留待下次")
         }
         if (!pending.isEmpty) {
             pending.clear()
             runCtl.clearQueued()
-            LogBus.log("已清除排队中的备份请求")
+            logs.log("已清除排队中的备份请求")
         }
         synchronized(notificationLock) {
             updateNotification("正在停止…", currentRunText(), pauseToggle = null)
@@ -361,7 +364,7 @@ class BackupService : Service() {
             if (!running) {
                 // 本轮由定时任务等非服务入口发起时，服务只是被临时拉起来提供暂停/继续
                 // 通知与按钮；控制结束就停掉，避免留下一个无事可做的常驻前台服务。
-                LogBus.log("$trigger：停止临时拉起的前台服务")
+                logs.log("$trigger：停止临时拉起的前台服务")
                 BackupService.stop(this@BackupService)
             }
         }, IDLE_CHECK_DELAY_MS)
@@ -388,12 +391,12 @@ class BackupService : Service() {
             if (force && profileIds.isEmpty()) {
                 // 没有点名任务（整轮备份）时无处排队：本轮已经在跑的批次已覆盖全部
                 // 自动任务，再来一轮纯属重复。
-                LogBus.log("已有任务在运行，忽略一次整轮请求（$trigger）")
+                logs.log("已有任务在运行，忽略一次整轮请求（$trigger）")
             } else if (force) {
                 val queued = pending.offer(trigger, profileIds, forceAll, manual)
                 // 排队结果要让界面看得见，否则用户以为点击没生效
                 runCtl.setQueued(pending.pendingIds)
-                LogBus.log(
+                logs.log(
                     if (queued) {
                         "已有任务在运行，${profileIds.size} 个请求已排队（$trigger）"
                     } else {
@@ -452,7 +455,7 @@ class BackupService : Service() {
                     }
                     if (runCtl.isStopLatched && executed < profileIds.size) {
                         val left = profileIds.size - executed
-                        LogBus.log("手动停止：其余 $left 个任务未执行")
+                        logs.log("手动停止：其余 $left 个任务未执行")
                         updateNotification("已停止", "${runCtl.stopMessage()}（已执行 $executed 个任务）")
                     }
                 }
@@ -461,7 +464,7 @@ class BackupService : Service() {
             } catch (t: Throwable) {
                 // 协程里未捕获的 Error（如 NoClassDefFoundError）会直接杀掉进程，
                 // 表现为"闪退"，所以这里必须捕获 Throwable 而不是 Exception。
-                LogBus.log("备份线程异常：${t.javaClass.name}")
+                logs.log("备份线程异常：${t.javaClass.name}")
                 runCatching { updateNotification("备份异常", t.javaClass.simpleName) }
             } finally {
                 running = false
@@ -481,7 +484,7 @@ class BackupService : Service() {
     private fun drainPending(): Boolean {
         val batch = pending.drain() ?: return false
         runCtl.clearQueued()
-        LogBus.log("执行排队中的 ${batch.profileIds.size} 个任务（${batch.trigger}）")
+        logs.log("执行排队中的 ${batch.profileIds.size} 个任务（${batch.trigger}）")
         lastTriggerAt = System.currentTimeMillis()
         chainRounds = 0
         launch(batch.trigger, batch.profileIds, batch.forceAll, batch.manual)
@@ -497,12 +500,12 @@ class BackupService : Service() {
         val profile = try {
             ProfileStore(this).find(profileId)
         } catch (t: Throwable) {
-            LogBus.log("读取任务配置失败：${t.javaClass.simpleName} ${t.message}")
+            logs.log("读取任务配置失败：${t.javaClass.simpleName} ${t.message}")
             updateNotification("任务配置损坏", "已保留原文件与 .corrupt 副本，未覆盖写入")
             return null
         }
         if (profile == null) {
-            LogBus.log("任务不存在：$profileId")
+            logs.log("任务不存在：$profileId")
             updateNotification("任务不存在", "配置可能已被删除")
             return null
         }
@@ -542,7 +545,7 @@ class BackupService : Service() {
             outcome.remaining > 0 && progressed && chainRounds < MAX_CHAIN_ROUNDS
         ) {
             chainRounds++
-            LogBus.log("还剩 ${outcome.remaining} 项，2 秒后继续（第 $chainRounds 轮）")
+            logs.log("还剩 ${outcome.remaining} 项，2 秒后继续（第 $chainRounds 轮）")
             mainHandler.postDelayed({
                 maybeRun(
                     TriggerPolicy.TRIGGER_CONTINUE,
@@ -594,7 +597,7 @@ class BackupService : Service() {
         )
         if (!aborted && deferred == 0 && remaining > 0 && progressed && chainRounds < MAX_CHAIN_ROUNDS) {
             chainRounds++
-            LogBus.log("还剩 $remaining 项，2 秒后继续（第 $chainRounds 轮）")
+            logs.log("还剩 $remaining 项，2 秒后继续（第 $chainRounds 轮）")
             mainHandler.postDelayed({
                 maybeRun(TriggerPolicy.TRIGGER_CONTINUE, force = true, manual = manual)
             }, 2_000L)
@@ -748,7 +751,7 @@ class BackupService : Service() {
             }
             pendingStop = task
             stopHandler.postDelayed(task, delay)
-            LogBus.log("前台服务启动保护：${delay}ms 后停止后台服务")
+            app.appContainer.logs.log("前台服务启动保护：${delay}ms 后停止后台服务")
         }
 
         private fun stopNow(context: Context) {

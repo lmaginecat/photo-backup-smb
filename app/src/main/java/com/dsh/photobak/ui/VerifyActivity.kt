@@ -1,5 +1,6 @@
 package com.dsh.photobak.ui
 
+import com.dsh.photobak.appContainer
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -20,7 +21,6 @@ import com.dsh.photobak.scan.SourceScanner
 import com.dsh.photobak.smb.SmbClient
 import com.dsh.photobak.util.BackupVerify
 import com.dsh.photobak.util.IndexScope
-import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.Parallel
 import com.dsh.photobak.domain.path.RemotePath
 import com.dsh.photobak.util.SmbErrors
@@ -33,6 +33,11 @@ import kotlinx.coroutines.withContext
  * 发现缺失或内容不符时「只补不删」——移除对应索引并触发增量补传。
  */
 class VerifyActivity : AppCompatActivity() {
+
+    /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
+    private val logs
+        get() = appContainer.logs
+
 
     private lateinit var binding: ActivityVerifyBinding
     private lateinit var profileId: String
@@ -77,16 +82,16 @@ class VerifyActivity : AppCompatActivity() {
                 binding.btnVerifyFix.isEnabled = fixable > 0
                 binding.btnVerifyFix.text =
                     if (fixable > 0) "补传缺失/不符项（$fixable）" else "无需补传"
-                LogBus.log("校验备份：${report.summary()}")
+                logs.log("校验备份：${report.summary()}")
                 if (report.problems.isNotEmpty()) {
-                    LogBus.log("校验备份明细：\n" + report.detailText(40))
+                    logs.log("校验备份明细：\n" + report.detailText(40))
                 }
             }.onFailure { error ->
                 val friendly = SmbErrors.describe(error)
                 binding.tvVerifySummary.text = "校验失败：${friendly.text}"
                 binding.tvVerifyDetails.text = friendly.withDetail
                 binding.btnVerifyFix.isEnabled = false
-                LogBus.log("校验备份失败：${friendly.text}（${friendly.detail}）")
+                logs.log("校验备份失败：${friendly.text}（${friendly.detail}）")
             }
         }
     }
@@ -109,12 +114,12 @@ class VerifyActivity : AppCompatActivity() {
         val connection = ConfigStore(this).loadConnection()
         if (!connection.isValid) throw IllegalStateException("连接信息不完整：请先在首页填写并保存 SMB 连接")
         val files = when (profile.sourceKind) {
-            SourceKind.ALBUM -> AlbumScanner(this).scan(profile.albumId, profile.includeVideos)
-            SourceKind.FOLDER -> SourceScanner(this).scan(
+            SourceKind.ALBUM -> AlbumScanner(this, logs::log).scan(profile.albumId, profile.includeVideos)
+            SourceKind.FOLDER -> SourceScanner(this, logs::log).scan(
                 Uri.parse(profile.sourceTreeUri), profile.includeVideos
             )
         }
-        val index = BackupIndex(this, profile.id, IndexScope.of(profile))
+        val index = BackupIndex(this, profile.id, IndexScope.of(profile), logs::log)
         val indexed = files.filter { index.contains(it.indexKey) }
         val pendingLocal = files.size - indexed.size
         val targets = indexed.map {
@@ -129,7 +134,7 @@ class VerifyActivity : AppCompatActivity() {
         if (targets.isEmpty()) {
             return BackupVerify.Report(mode, 0, 0, emptyList(), pendingLocal)
         }
-        val smb = SmbClient(connection)
+        val smb = SmbClient(connection, logs::log)
         val share = smb.resolveShare()
         val report = when (mode) {
             BackupVerify.Mode.FAST -> fastVerify(smb, share, profile, targets)
@@ -227,7 +232,7 @@ class VerifyActivity : AppCompatActivity() {
                 runCatching {
                     val profile = ProfileStore(this@VerifyActivity).find(profileId)
                         ?: throw IllegalStateException("任务不存在")
-                    val index = BackupIndex(this@VerifyActivity, profile.id, IndexScope.of(profile))
+                    val index = BackupIndex(this@VerifyActivity, profile.id, IndexScope.of(profile), logs::log)
                     keys.forEach { index.remove(it) }
                     index.flush()
                     keys.size
@@ -235,7 +240,7 @@ class VerifyActivity : AppCompatActivity() {
             }
             setBusy(false)
             result.onSuccess { removed ->
-                LogBus.log("校验备份：已移除 $removed 条异常索引记录，开始补传（不删除远端文件）")
+                logs.log("校验备份：已移除 $removed 条异常索引记录，开始补传（不删除远端文件）")
                 binding.tvVerifySummary.text = "已移除 $removed 条异常记录并已加入补传；完成后可再次校验确认"
                 binding.btnVerifyFix.isEnabled = false
                 BackupService.startProfile(this@VerifyActivity, profileId)
@@ -243,7 +248,7 @@ class VerifyActivity : AppCompatActivity() {
             }.onFailure { error ->
                 val friendly = SmbErrors.describe(error)
                 binding.tvVerifySummary.text = "补传准备失败：${friendly.text}"
-                LogBus.log("校验备份补传失败：${friendly.text}")
+                logs.log("校验备份补传失败：${friendly.text}")
             }
         }
     }

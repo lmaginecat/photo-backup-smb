@@ -11,7 +11,6 @@ import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.data.SmbConnection
 import com.dsh.photobak.engine.BackupRunner
-import com.dsh.photobak.util.LogBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -86,11 +85,11 @@ object BackupEngine {
         val profiles = try {
             ProfileStore(context).autoEnabled().filter { profileFilter == null || profileFilter(it) }
         } catch (t: Throwable) {
-            LogBus.log("读取任务配置失败（profile.json 可能已损坏）：${t.javaClass.simpleName} ${t.message}")
+            context.appContainer.logs.log("读取任务配置失败（profile.json 可能已损坏）：${t.javaClass.simpleName} ${t.message}")
             return emptyList()
         }
         if (profiles.isEmpty()) {
-            LogBus.log("没有开启自动备份的任务，跳过")
+            context.appContainer.logs.log("没有开启自动备份的任务，跳过")
             return emptyList()
         }
         val connection = ConfigStore(context).loadConnection()
@@ -108,7 +107,7 @@ object BackupEngine {
             if (outcome.aborted || run.isStopLatched) break
         }
         if (run.isStopLatched && results.size < profiles.size) {
-            LogBus.log("手动停止：其余 ${profiles.size - results.size} 个任务未执行")
+            context.appContainer.logs.log("手动停止：其余 ${profiles.size - results.size} 个任务未执行")
         }
         return results
     }

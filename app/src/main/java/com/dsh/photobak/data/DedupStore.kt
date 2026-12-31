@@ -5,7 +5,6 @@ import com.dsh.photobak.data.codec.DedupLedgerCodec
 import com.dsh.photobak.data.storage.JsonStore
 import com.dsh.photobak.data.storage.StoreLocks
 import com.dsh.photobak.util.DedupLedger
-import com.dsh.photobak.util.LogBus
 import java.io.File
 
 /**
@@ -20,10 +19,12 @@ import java.io.File
 class DedupStore internal constructor(
     private val file: File,
     locks: StoreLocks = StoreLocks.default,
+    private val log: (String) -> Unit = {},
 ) {
 
-    constructor(context: Context) : this(
-        File(context.applicationContext.filesDir, FILE_NAME)
+    constructor(context: Context, log: (String) -> Unit = {}) : this(
+        File(context.applicationContext.filesDir, FILE_NAME),
+        log = log,
     )
 
     private val store = JsonStore(file, DedupLedgerCodec, locks = locks)
@@ -63,7 +64,7 @@ class DedupStore internal constructor(
     } catch (e: CorruptDataException) {
         // 单测（纯 JVM）里没有 android.util.Log，日志失败不能影响台账读取
         runCatching {
-            LogBus.log("去重台账损坏，已保留 $FILE_NAME${AtomicFiles.CORRUPT_SUFFIX}，按空台账继续")
+            log("去重台账损坏，已保留 $FILE_NAME${AtomicFiles.CORRUPT_SUFFIX}，按空台账继续")
         }
         emptyList()
     }

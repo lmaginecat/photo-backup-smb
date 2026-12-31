@@ -1,5 +1,6 @@
 package com.dsh.photobak.ui
 
+import com.dsh.photobak.appContainer
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -14,7 +15,6 @@ import com.dsh.photobak.data.HistoryStore
 import com.dsh.photobak.databinding.ActivityFileLogBinding
 import com.dsh.photobak.databinding.ItemFileLogBinding
 import com.dsh.photobak.util.Formats
-import com.dsh.photobak.util.LogBus
 
 /**
  * 逐文件上传记录：某个任务最近一次执行的明细，或指定某一批次。
@@ -23,6 +23,11 @@ import com.dsh.photobak.util.LogBus
  * 明细由引擎在批次结束时一次性落盘，所以这里只读。
  */
 class FileLogActivity : AppCompatActivity() {
+
+    /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
+    private val logs
+        get() = appContainer.logs
+
 
     private lateinit var binding: ActivityFileLogBinding
 
@@ -61,7 +66,7 @@ class FileLogActivity : AppCompatActivity() {
         }
 
         val logs = try {
-            FileLogStore(this).forBatch(batchId)
+            FileLogStore(this, logs::log).forBatch(batchId)
         } catch (e: CorruptDataException) {
             showError("逐文件明细读取失败", "明细文件已损坏，原文件与 .corrupt 副本均已保留")
             return
@@ -71,7 +76,7 @@ class FileLogActivity : AppCompatActivity() {
 
     /** 读取失败时明确展示原因，不能落到「暂无明细」让人以为没有记录。 */
     private fun showError(title: String, detail: String) {
-        LogBus.log("$title：$detail")
+        logs.log("$title：$detail")
         binding.tvSubtitle.text = title
         binding.llLogs.removeAllViews()
         binding.tvEmpty.visibility = View.VISIBLE

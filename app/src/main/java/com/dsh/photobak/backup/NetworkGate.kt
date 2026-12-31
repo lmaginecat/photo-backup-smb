@@ -12,7 +12,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.dsh.photobak.data.ConfigStore
-import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.appContainer
 import com.dsh.photobak.util.ReachabilityGate
 import com.dsh.photobak.util.SmbReachability
 import kotlinx.coroutines.CoroutineScope
@@ -79,13 +79,13 @@ object NetworkGate {
                     } catch (t: Throwable) {
                         // Android 12+ 后台拉起前台服务有限制，失败时退化为直接跑一轮备份
                         // （WorkManager 的执行上下文通常允许，个别 ROM 仍会拦）。
-                        LogBus.log("恢复后台服务失败：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
+                        app.appContainer.logs.log("恢复后台服务失败：${t.javaClass.simpleName} ${t.message ?: ""}".trim())
                     }
                 }
 
                 SmbReachability.Decision.KEEP_OFF -> {
                     val reason = if (!config.serviceEnabled) "后台自动备份未开启" else "连不到备份服务器"
-                    LogBus.log("后台服务不存活（$trigger）：$reason")
+                    app.appContainer.logs.log("后台服务不存活（$trigger）：$reason")
                     BackupService.stop(app)
                     // 挂一个「等网络恢复」的一次性任务：即使进程随后被杀，
                     // WorkManager 仍会在重新联网时执行，真正做到无需 App 常驻的自动恢复。
@@ -101,13 +101,13 @@ object NetworkGate {
             val app = context.applicationContext
             val config = ConfigStore(app)
             if (!config.serviceEnabled) {
-                LogBus.log("后台服务空闲自停（$trigger）：开关已关闭")
+                app.appContainer.logs.log("后台服务空闲自停（$trigger）：开关已关闭")
                 BackupService.stop(app)
                 return@launch
             }
             val reachable = isReachable(app)
             if (!reachable) {
-                LogBus.log("后台服务空闲自停（$trigger）：连不到备份服务器")
+                app.appContainer.logs.log("后台服务空闲自停（$trigger）：连不到备份服务器")
                 BackupService.stop(app)
                 scheduleRestoreOnReconnect(app)
             }
@@ -164,7 +164,7 @@ object NetworkGate {
             override fun onLost(network: Network) {
                 // 网络都没了就不必再探测：直接停，省一次 1.5s 的超时等待
                 wasReachable = false
-                LogBus.log("网络已断开，后台服务休眠")
+                app.appContainer.logs.log("网络已断开，后台服务休眠")
                 BackupService.stop(app)
                 // 挂「等 CONNECTED」的一次性任务：进程随后被杀也能在联网时恢复
                 scheduleRestoreOnReconnect(app)
@@ -177,6 +177,6 @@ object NetworkGate {
             }
         }
         runCatching { manager.registerDefaultNetworkCallback(callback) }
-            .onFailure { LogBus.log("App 网络监听注册失败：${it.message}") }
+            .onFailure { app.appContainer.logs.log("App 网络监听注册失败：${it.message}") }
     }
 }

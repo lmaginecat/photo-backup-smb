@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,7 +19,6 @@ import com.dsh.photobak.backup.RestoreWorker
 import com.dsh.photobak.backup.ScheduleWorker
 import com.dsh.photobak.core.AppContainer
 import com.dsh.photobak.data.AtomicFiles
-import com.dsh.photobak.util.LogBus
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -30,7 +30,9 @@ import java.util.concurrent.TimeUnit
 class App : Application() {
 
     /** v2 依赖容器；v1 组件仍走原路径，随 P3/P4 迁移逐步接入。 */
-    val container: AppContainer by lazy { AppContainer() }
+    val container: AppContainer by lazy {
+        AppContainer(logSink = { Log.i("PhotoBak", it) })
+    }
 
     /**
      * 前台会话编号：整个 App 从后台回到前台时 +1。
@@ -53,15 +55,15 @@ class App : Application() {
         configureJcifs()
         trackForeground()
         runCatching { schedulePeriodicWork() }
-            .onFailure { LogBus.log("周期任务注册失败：${it.javaClass.simpleName} ${it.message}") }
+            .onFailure { container.logs.log("周期任务注册失败：${it.javaClass.simpleName} ${it.message}") }
         runCatching { scheduleRestoreWork() }
-            .onFailure { LogBus.log("网络恢复任务注册失败：${it.javaClass.simpleName} ${it.message}") }
+            .onFailure { container.logs.log("网络恢复任务注册失败：${it.javaClass.simpleName} ${it.message}") }
         // 自定义定时窗口：按各任务配置排下一次窗口开始的 Work
         runCatching { ScheduleWorker.ensureScheduled(this) }
-            .onFailure { LogBus.log("定时窗口注册失败：${it.javaClass.simpleName} ${it.message}") }
+            .onFailure { container.logs.log("定时窗口注册失败：${it.javaClass.simpleName} ${it.message}") }
         // 进程存活期间由 NetworkCallback 即时感知网络断开/恢复；进程被杀后靠 RestoreWorker 兜底
         runCatching { NetworkGate.installAppWatcher(this) }
-            .onFailure { LogBus.log("网络监听安装失败：${it.javaClass.simpleName} ${it.message}") }
+            .onFailure { container.logs.log("网络监听安装失败：${it.javaClass.simpleName} ${it.message}") }
     }
 
     /**

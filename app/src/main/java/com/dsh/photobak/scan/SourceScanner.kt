@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.dsh.photobak.data.SourceFile
-import com.dsh.photobak.util.LogBus
 
 /**
  * 扫描用户通过系统目录选择器（SAF）指定的目录树。
@@ -17,7 +16,7 @@ import com.dsh.photobak.util.LogBus
  * 每个目录一次查询返回全部子项，所以 DCIM/Camera 这种大目录也只是一次
  * cursor 遍历，不会因为文件多而退化成 N 次查询。
  */
-class SourceScanner(private val context: Context) {
+class SourceScanner(private val context: Context, private val log: (String) -> Unit = {}) {
 
     private data class Child(
         val uri: Uri,
@@ -32,7 +31,7 @@ class SourceScanner(private val context: Context) {
         val rootId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }
             .getOrNull()
             ?: run {
-                LogBus.log("源目录无效，请重新选择")
+                log("源目录无效，请重新选择")
                 return emptyList()
             }
 
@@ -75,7 +74,7 @@ class SourceScanner(private val context: Context) {
         }
 
         runCatching { walk(rootUri, "", 0) }.onFailure {
-            LogBus.log("扫描中断：${it.javaClass.simpleName} ${it.message}")
+            log("扫描中断：${it.javaClass.simpleName} ${it.message}")
         }
 
         return result.sortedBy { it.lastModified }
@@ -116,7 +115,7 @@ class SourceScanner(private val context: Context) {
                 }
             }
         }.onFailure {
-            LogBus.log("读取目录失败：${it.javaClass.simpleName} ${it.message}")
+            log("读取目录失败：${it.javaClass.simpleName} ${it.message}")
         }
         return children
     }

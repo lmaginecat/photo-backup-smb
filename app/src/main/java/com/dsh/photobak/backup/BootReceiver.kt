@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.dsh.photobak.data.ConfigStore
-import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.appContainer
 
 /**
  * 开机 / 应用升级后拉起前台服务。
@@ -25,6 +25,6 @@ class BootReceiver : BroadcastReceiver() {
 
         // 走门禁：连不到备份服务器时不拉起，避免开机后在后台空耗。
         runCatching { NetworkGate.onNetworkChanged(context, "开机") }
-            .onFailure { LogBus.log("开机拉起服务失败：${it.message}") }
+            .onFailure { context.appContainer.logs.log("开机拉起服务失败：${it.message}") }
     }
 }

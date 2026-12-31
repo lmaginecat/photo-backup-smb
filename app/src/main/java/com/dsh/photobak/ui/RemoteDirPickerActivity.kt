@@ -1,5 +1,6 @@
 package com.dsh.photobak.ui
 
+import com.dsh.photobak.appContainer
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -15,7 +16,6 @@ import com.dsh.photobak.databinding.ActivityRemotePickerBinding
 import com.dsh.photobak.databinding.ItemDirEntryBinding
 import com.dsh.photobak.smb.SmbClient
 import com.dsh.photobak.smb.SmbEntry
-import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.SmbErrors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -29,6 +29,11 @@ import kotlinx.coroutines.withContext
  * 共享列表让用户重新选，选完顺带把新共享名带回去。
  */
 class RemoteDirPickerActivity : AppCompatActivity() {
+
+    /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
+    private val logs
+        get() = appContainer.logs
+
 
     private lateinit var binding: ActivityRemotePickerBinding
     private lateinit var connection: SmbConnection
@@ -83,7 +88,7 @@ class RemoteDirPickerActivity : AppCompatActivity() {
 
             result.onSuccess { render(it) }
                 .onFailure { error ->
-                    LogBus.log("读取远程目录失败：${SmbErrors.describe(error).withDetail}")
+                    logs.log("读取远程目录失败：${SmbErrors.describe(error).withDetail}")
                     binding.tvEmpty.text = "读取失败：${SmbErrors.describe(error).text}"
                     binding.tvEmpty.visibility = View.VISIBLE
                 }
@@ -91,7 +96,7 @@ class RemoteDirPickerActivity : AppCompatActivity() {
     }
 
     private fun loadEntries(): List<SmbEntry> {
-        val client = SmbClient(connection)
+        val client = SmbClient(connection, logs::log)
         return if (showShares) {
             client.listShares().map { SmbEntry(it, true) }
         } else {
@@ -174,17 +179,17 @@ class RemoteDirPickerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             binding.btnNewFolder.isEnabled = false
             val error = withContext(Dispatchers.IO) {
-                runCatching { SmbClient(connection).createDir(share, target) }.exceptionOrNull()
+                runCatching { SmbClient(connection, logs::log).createDir(share, target) }.exceptionOrNull()
             }
             binding.btnNewFolder.isEnabled = true
 
             if (error == null) {
-                LogBus.log("已创建远程目录：$target")
+                logs.log("已创建远程目录：$target")
                 toast("已创建 $name")
                 path = target
                 reload()
             } else {
-                LogBus.log("新建文件夹失败：${SmbErrors.describe(error).withDetail}")
+                logs.log("新建文件夹失败：${SmbErrors.describe(error).withDetail}")
                 toast("创建失败：${SmbErrors.describe(error).text}")
             }
         }
@@ -205,16 +210,16 @@ class RemoteDirPickerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             binding.btnDeleteFolder.isEnabled = false
             val error = withContext(Dispatchers.IO) {
-                runCatching { SmbClient(connection).deleteEmptyDir(share, target) }.exceptionOrNull()
+                runCatching { SmbClient(connection, logs::log).deleteEmptyDir(share, target) }.exceptionOrNull()
             }
             if (error == null) {
-                LogBus.log("已删除远程目录：$target")
+                logs.log("已删除远程目录：$target")
                 toast("已删除 $target")
                 path = target.substringBeforeLast('/', "")
                 reload()
             } else {
                 binding.btnDeleteFolder.isEnabled = true
-                LogBus.log("删除目录失败：${SmbErrors.describe(error).withDetail}")
+                logs.log("删除目录失败：${SmbErrors.describe(error).withDetail}")
                 toast("删除失败：${SmbErrors.describe(error).text}")
             }
         }
