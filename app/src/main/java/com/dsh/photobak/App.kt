@@ -15,6 +15,7 @@ import com.dsh.photobak.backup.BackupWorker
 import com.dsh.photobak.backup.NetworkGate
 import com.dsh.photobak.backup.RestoreWorker
 import com.dsh.photobak.backup.ScheduleWorker
+import com.dsh.photobak.core.AppContainer
 import com.dsh.photobak.data.AtomicFiles
 import com.dsh.photobak.util.LogBus
 import java.io.File
@@ -26,6 +27,9 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class App : Application() {
+
+    /** v2 依赖容器；v1 组件仍走原路径，随 P3/P4 迁移逐步接入。 */
+    val container: AppContainer by lazy { AppContainer() }
 
     /**
      * 前台会话编号：整个 App 从后台回到前台时 +1。
