@@ -1,5 +1,8 @@
 package com.dsh.photobak.ui
 
+import com.dsh.photobak.data.BackupRecord
+import com.dsh.photobak.util.Formats
+
 /**
  * 顶部状态卡在「没有任何备份记录」时的文案。
  *
@@ -19,5 +22,20 @@ object StatusCardText {
         "尚未备份" to "已配置 $profileCount 个任务，连上备份服务器后会自动执行"
     } else {
         "尚未备份" to "先添加一个备份任务"
+    }
+
+    /** 有历史记录时的标题：「上次备份 xx 分钟前」。 */
+    fun lastRunTitle(startedAt: Long, now: Long = System.currentTimeMillis()): String =
+        "上次备份 " + Formats.relative(startedAt, now)
+
+    /** 有历史记录时的详情：任务名 · 结果 · 补充消息。 */
+    fun lastRunDetail(record: BackupRecord): String = buildString {
+        append(record.profileName)
+        append(" · ")
+        append(record.status.label)
+        if (record.message.isNotBlank()) {
+            append(" · ")
+            append(record.message)
+        }
     }
 }

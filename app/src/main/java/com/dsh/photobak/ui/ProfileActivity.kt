@@ -1,22 +1,16 @@
 package com.dsh.photobak.ui
 
-import android.Manifest
 import android.content.Context
-import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
-import android.text.InputType
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.LinearLayout
+import android.view.View
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.dsh.photobak.scheduler
@@ -31,32 +25,31 @@ import com.dsh.photobak.domain.model.ConflictPolicy
 import com.dsh.photobak.domain.model.Layout
 import com.dsh.photobak.domain.model.SourceKind
 import com.dsh.photobak.domain.run.RunGateDecision
-import com.dsh.photobak.domain.schedule.ScheduleWindow
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.CorruptDataException
 import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.databinding.ActivityProfileBinding
+import com.dsh.photobak.ui.profile.ProfileHost
+import com.dsh.photobak.ui.profile.ProfilePickers
+import com.dsh.photobak.ui.profile.ProfileViewModel
+import com.dsh.photobak.ui.profile.ScheduleDialog
 import com.dsh.photobak.util.IndexScope
 import com.dsh.photobak.util.TreeUris
-import com.dsh.photobak.util.WifiSsid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
- * 新建 / 编辑一份备份配置文件。
- *
- * 源有两条路径，都不允许手填：
- * - 相册：跳到 [AlbumPickerActivity] 从系统媒体库里点选，免去逐级进目录；
- * - 目录：调用系统目录选择器（SAF）并持久化授权，覆盖没有被登记成相册的目录。
+ * 新建 / 编辑一份备份配置文件。表单状态与文案/校验在 [ProfileViewModel]（跨旋转存活）；
+ * 源选择与 Wi-Fi 绑定在 [ProfilePickers]；定时窗口弹窗在 [ScheduleDialog]；
+ * 本类只负责控件回填、BackupProfile 组装与保存/删除编排。
  */
-class ProfileActivity : AppCompatActivity() {
+class ProfileActivity : AppCompatActivity(), ProfileHost {
 
     /** 容器持有的日志总线，替代 v1 的 LogBus 全局 object。 */
     private val logs
         get() = appContainer.logs
-
 
     /** 容器持有的运行协调器（实时状态 / 改名同步），替代 v1 的全局 RunStatus。 */
     private val runCtl: RunCoordinator
@@ -70,78 +63,12 @@ class ProfileActivity : AppCompatActivity() {
 
     /** 打开编辑页时的原始配置；保存时用它判断"改了什么"。 */
     private var original: BackupProfile? = null
-    private var sourceKind: SourceKind = SourceKind.FOLDER
-    private var sourceTreeUri: String = ""
-    private var sourceLabel: String = ""
-    private var albumId: Long = 0L
-    private var albumName: String = ""
-    private var remoteDir: String = ""
-    private var layout: Layout = Layout.FLAT
-    private var wifiSsid: String = ""
-    private var scheduleDays: String = ScheduleWindow.formatDays(ScheduleWindow.ALL_DAYS)
-    private var scheduleStartMinute: Int = ScheduleWindow.DEFAULT_START_MINUTE
-    private var scheduleWindowHours: Int = ScheduleWindow.DEFAULT_WINDOW_HOURS
 
-    private val locationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        if (result.values.any { it }) {
-            bindCurrentWifi()
-        } else {
-            toast("未授予定位权限，无法读取当前 Wi-Fi 名称")
-        }
-        binding.tvWifiSsid.post { updateWifiViews() }
+    private val vm: ProfileViewModel by lazy {
+        ViewModelProvider(this, ProfileViewModel.factory()).get(ProfileViewModel::class.java)
     }
-
-    private val pickSource =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-            if (uri == null) return@registerForActivityResult
-            if (!TreeUris.persistRead(this, uri)) {
-                logs.log("警告：未能持久化目录授权，重启后可能需要重新选择")
-            }
-            sourceKind = SourceKind.FOLDER
-            sourceTreeUri = uri.toString()
-            sourceLabel = TreeUris.label(uri)
-            // 切到目录源时清空相册字段，避免保存出"两边都有值"的混合配置
-            albumId = 0L
-            albumName = ""
-            updateSourceViews()
-            logs.log("已选择源目录：$sourceLabel")
-        }
-
-    private val pickAlbum =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != RESULT_OK) return@registerForActivityResult
-            val data = result.data ?: return@registerForActivityResult
-            val id = data.getLongExtra(AlbumPickerActivity.EXTRA_ALBUM_ID, 0L)
-            // 0 = 未选择。注意不能写 `<= 0`：bucketId 是路径哈希，负数完全合法。
-            if (id == 0L) return@registerForActivityResult
-
-            sourceKind = SourceKind.ALBUM
-            albumId = id
-            albumName = data.getStringExtra(AlbumPickerActivity.EXTRA_ALBUM_NAME).orEmpty()
-            sourceTreeUri = ""
-            sourceLabel = ""
-            updateSourceViews()
-            logs.log("已选择相册：$albumName")
-        }
-
-    private val pickRemote =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != RESULT_OK) return@registerForActivityResult
-            val data = result.data ?: return@registerForActivityResult
-            remoteDir = data.getStringExtra(RemoteDirPickerActivity.EXTRA_PATH).orEmpty()
-            val share = data.getStringExtra(RemoteDirPickerActivity.EXTRA_SHARE).orEmpty()
-
-            if (share.isNotBlank()) {
-                val connection = configStore.loadConnection()
-                if (share != connection.share) {
-                    configStore.saveConnection(connection.copy(share = share))
-                    logs.log("共享名已更新为 $share")
-                }
-            }
-            updateRemoteViews()
-        }
+    private val pickers by lazy { ProfilePickers(this, vm, configStore, this) }
+    private val scheduleDialog by lazy { ScheduleDialog(this, vm, this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -168,13 +95,7 @@ class ProfileActivity : AppCompatActivity() {
         if (existing != null) {
             binding.toolbar.title = "编辑任务"
             binding.etName.setText(existing.name)
-            sourceKind = existing.sourceKind
-            sourceTreeUri = existing.sourceTreeUri
-            sourceLabel = existing.sourceLabel
-            albumId = existing.albumId
-            albumName = existing.albumName
-            remoteDir = existing.remoteDir
-            layout = existing.layout
+            vm.loadFrom(existing)
             binding.swVideos.isChecked = existing.includeVideos
             binding.swWifi.isChecked = existing.wifiOnly
             binding.swCharging.isChecked = existing.chargingOnly
@@ -185,14 +106,10 @@ class ProfileActivity : AppCompatActivity() {
             binding.swDedupRecycle.isEnabled = existing.dedup
             binding.swParallel.isChecked = existing.parallelUpload
             binding.swSchedule.isChecked = existing.scheduleEnabled
-            wifiSsid = existing.wifiSsid
-            scheduleDays = existing.scheduleDays
-            scheduleStartMinute = existing.scheduleStartMinute
-            scheduleWindowHours = existing.scheduleWindowHours
             binding.etMaxPerRun.setText(existing.maxPerRun.toString())
             binding.etRetry.setText(existing.retryCount.toString())
             checkConflict(existing.conflict)
-            binding.btnDelete.visibility = android.view.View.VISIBLE
+            binding.btnDelete.visibility = View.VISIBLE
         } else {
             binding.toolbar.title = "新建任务"
             binding.swWifi.isChecked = true
@@ -202,8 +119,8 @@ class ProfileActivity : AppCompatActivity() {
             checkConflict(ConflictPolicy.SKIP)
         }
 
-        if (sourceKind == SourceKind.FOLDER && sourceLabel.isBlank() && sourceTreeUri.isNotBlank()) {
-            sourceLabel = TreeUris.label(Uri.parse(sourceTreeUri))
+        if (vm.sourceKind == SourceKind.FOLDER && vm.sourceLabel.isBlank() && vm.sourceTreeUri.isNotBlank()) {
+            vm.sourceLabel = TreeUris.label(Uri.parse(vm.sourceTreeUri))
         }
         updateSourceViews()
         updateRemoteViews()
@@ -211,20 +128,9 @@ class ProfileActivity : AppCompatActivity() {
         updateScheduleViews()
         updateWifiViews()
 
-        binding.btnPickSource.setOnClickListener { pickSource.launch(null) }
-
-        binding.btnPickAlbum.setOnClickListener {
-            pickAlbum.launch(AlbumPickerActivity.intent(this, binding.swVideos.isChecked))
-        }
-
-        binding.btnPickRemote.setOnClickListener {
-            val connection = configStore.loadConnection()
-            if (!connection.isValid) {
-                toast("请先在首页填写并保存 SMB 连接信息")
-                return@setOnClickListener
-            }
-            pickRemote.launch(RemoteDirPickerActivity.intent(this, connection, remoteDir))
-        }
+        binding.btnPickSource.setOnClickListener { pickers.pickSource() }
+        binding.btnPickAlbum.setOnClickListener { pickers.pickAlbum(binding.swVideos.isChecked) }
+        binding.btnPickRemote.setOnClickListener { pickers.pickRemote(vm.remoteDir) }
 
         binding.rowLayout.setOnClickListener { chooseLayout() }
         binding.btnSave.setOnClickListener { save() }
@@ -236,10 +142,10 @@ class ProfileActivity : AppCompatActivity() {
         if (existing == null) binding.swDedupRecycle.isChecked = true
         binding.swDedupRecycle.isEnabled = binding.swDedup.isChecked
         binding.swSchedule.setOnCheckedChangeListener { _, _ -> updateScheduleViews() }
-        binding.rowSchedule.setOnClickListener { editSchedule() }
-        binding.btnBindWifi.setOnClickListener { requestBindWifi() }
+        binding.rowSchedule.setOnClickListener { scheduleDialog.editSchedule() }
+        binding.btnBindWifi.setOnClickListener { pickers.requestBindWifi() }
         binding.btnClearWifi.setOnClickListener {
-            wifiSsid = ""
+            vm.wifiSsid = ""
             updateWifiViews()
             toast("已清除 Wi-Fi 绑定（保存任务后生效）")
         }
@@ -248,122 +154,14 @@ class ProfileActivity : AppCompatActivity() {
 
     private fun updateScheduleViews() {
         val enabled = binding.swSchedule.isChecked
-        binding.tvSchedule.text = if (enabled) {
-            ScheduleWindow.describe(
-                ScheduleWindow.parseDays(scheduleDays), scheduleStartMinute, scheduleWindowHours
-            )
-        } else {
-            "未启用（点此设置）"
-        }
-        binding.tvScheduleAction.text = if (enabled) "更改" else "设置"
+        binding.tvSchedule.text = vm.scheduleText(enabled)
+        binding.tvScheduleAction.text = vm.scheduleActionText(enabled)
     }
 
     private fun updateWifiViews() {
-        binding.tvWifiSsid.text = if (wifiSsid.isBlank()) {
-            "Wi-Fi 绑定：未绑定（不限制 Wi-Fi 名称）"
-        } else {
-            "Wi-Fi 绑定：$wifiSsid（仅在该 Wi-Fi 下自动备份）"
-        }
-        binding.btnClearWifi.visibility = if (wifiSsid.isBlank()) android.view.View.GONE else android.view.View.VISIBLE
-    }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
-
-    private fun requestBindWifi() {
-        if (WifiSsid.hasPermission(this)) {
-            bindCurrentWifi()
-        } else {
-            val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                arrayOf(
-                    Manifest.permission.ACCESS_FINE_LOCATION,
-                    "android.permission.NEARBY_WIFI_DEVICES",
-                )
-            } else {
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-            }
-            locationPermissionLauncher.launch(permissions)
-        }
-    }
-
-    private fun bindCurrentWifi() {
-        val ssid = WifiSsid.current(this)
-        if (ssid == null) {
-            toast("无法读取当前 Wi-Fi 名称：请确认已连接 Wi-Fi、开启系统定位并授予定位权限")
-            return
-        }
-        wifiSsid = ssid
-        updateWifiViews()
-        logs.log("已绑定当前 Wi-Fi：$ssid")
-        toast("已绑定：$ssid（保存任务后生效）")
-    }
-
-    private fun editSchedule() {
-        val checked = ScheduleWindow.parseDays(scheduleDays).ifEmpty { ScheduleWindow.ALL_DAYS }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-        }
-        val boxes = ArrayList<CheckBox>()
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (day in 1..7) {
-            val cb = CheckBox(this).apply {
-                text = ScheduleWindow.dayLabel(day)
-                isChecked = day in checked
-                textSize = 13f
-            }
-            boxes += cb
-            (if (day <= 4) row1 else row2).addView(cb)
-        }
-        box.addView(row1)
-        box.addView(row2)
-        val etStart = EditText(this).apply {
-            hint = "开始时间（HH:mm，如 02:00）"
-            setText(ScheduleWindow.formatTime(scheduleStartMinute))
-            textSize = 14f
-        }
-        val etHours = EditText(this).apply {
-            hint = "窗口时长（1–6 小时）"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText(scheduleWindowHours.toString())
-            textSize = 14f
-        }
-        box.addView(etStart)
-        box.addView(etHours)
-
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("定时窗口")
-            .setView(box)
-            .setPositiveButton("确定", null)
-            .setNegativeButton("取消", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-                val days = boxes.mapIndexedNotNull { index, cb -> if (cb.isChecked) index + 1 else null }.toSet()
-                if (days.isEmpty()) {
-                    toast("至少选择一天")
-                    return@setOnClickListener
-                }
-                val start = ScheduleWindow.parseTime(etStart.text?.toString().orEmpty())
-                if (start == null) {
-                    toast("开始时间格式应为 HH:mm，如 02:00")
-                    return@setOnClickListener
-                }
-                val hours = etHours.text?.toString()?.trim()?.toIntOrNull()
-                if (hours == null || hours !in ScheduleWindow.MIN_HOURS..ScheduleWindow.MAX_HOURS) {
-                    toast("窗口时长需为 ${ScheduleWindow.MIN_HOURS}–${ScheduleWindow.MAX_HOURS} 小时")
-                    return@setOnClickListener
-                }
-                scheduleDays = ScheduleWindow.formatDays(days)
-                scheduleStartMinute = start
-                scheduleWindowHours = hours
-                binding.swSchedule.isChecked = true
-                updateScheduleViews()
-                logs.log("定时窗口已设置：${ScheduleWindow.describe(days, start, hours)}")
-                dialog.dismiss()
-            }
-        }
-        dialog.show()
+        binding.tvWifiSsid.text = vm.wifiText()
+        binding.btnClearWifi.visibility =
+            if (vm.wifiSsid.isBlank()) View.GONE else View.VISIBLE
     }
 
     /**
@@ -390,26 +188,18 @@ class ProfileActivity : AppCompatActivity() {
     }
 
     private fun updateSourceViews() {
-        binding.tvSource.text = when {
-            sourceKind == SourceKind.ALBUM && albumName.isNotBlank() -> "相册 · $albumName"
-            sourceKind == SourceKind.FOLDER && sourceLabel.isNotBlank() -> sourceLabel
-            sourceKind == SourceKind.FOLDER && sourceTreeUri.isNotBlank() -> sourceTreeUri
-            else -> "未选择"
-        }
-        binding.tvSourceHint.text = when (sourceKind) {
-            SourceKind.ALBUM -> "来自系统相册，可在目标目录里做增量对比"
-            SourceKind.FOLDER -> "来自系统目录选择器，可指定相册之外的任意目录"
-        }
+        binding.tvSource.text = vm.sourceText()
+        binding.tvSourceHint.text = vm.sourceHint()
     }
 
     private fun updateRemoteViews() {
         val connection = configStore.loadConnection()
-        binding.tvRemote.text = if (remoteDir.isBlank()) "共享根目录" else remoteDir
-        binding.tvRemoteHint.text = connection.uncPath(remoteDir)
+        binding.tvRemote.text = if (vm.remoteDir.isBlank()) "共享根目录" else vm.remoteDir
+        binding.tvRemoteHint.text = connection.uncPath(vm.remoteDir)
     }
 
     private fun updateLayoutViews() {
-        binding.tvLayout.text = layout.label
+        binding.tvLayout.text = vm.layout.label
     }
 
     private fun checkConflict(policy: ConflictPolicy) {
@@ -432,9 +222,9 @@ class ProfileActivity : AppCompatActivity() {
             .setTitle("保存类型")
             .setSingleChoiceItems(
                 options.map { it.label }.toTypedArray(),
-                options.indexOf(layout)
+                options.indexOf(vm.layout)
             ) { dialog, which ->
-                layout = options[which]
+                vm.layout = options[which]
                 updateLayoutViews()
                 dialog.dismiss()
             }
@@ -444,18 +234,8 @@ class ProfileActivity : AppCompatActivity() {
 
     private fun save() {
         val name = binding.etName.text?.toString()?.trim().orEmpty()
-        if (name.isBlank()) {
-            toast("请填写任务名称")
-            return
-        }
-        if (sourceKind == SourceKind.ALBUM && albumId == 0L) {
-            toast("请选择要备份的相册")
-            return
-        }
-        if (sourceKind == SourceKind.FOLDER && sourceTreeUri.isBlank()) {
-            toast("请选择手机源目录")
-            return
-        }
+        vm.validateName(name)?.let { toast(it); return }
+        vm.validateSource()?.let { toast(it); return }
 
         val maxPerRun = binding.etMaxPerRun.text?.toString()?.trim()?.toIntOrNull()
             ?.takeIf { it > 0 } ?: 300
@@ -465,15 +245,15 @@ class ProfileActivity : AppCompatActivity() {
         val profile = BackupProfile(
             id = profileId ?: UUID.randomUUID().toString(),
             name = name,
-            sourceKind = sourceKind,
-            sourceTreeUri = if (sourceKind == SourceKind.FOLDER) sourceTreeUri else "",
-            albumId = if (sourceKind == SourceKind.ALBUM) albumId else 0L,
-            albumName = if (sourceKind == SourceKind.ALBUM) albumName else "",
-            sourceLabel = when (sourceKind) {
-                SourceKind.ALBUM -> "相册 · $albumName"
-                SourceKind.FOLDER -> sourceLabel
+            sourceKind = vm.sourceKind,
+            sourceTreeUri = if (vm.sourceKind == SourceKind.FOLDER) vm.sourceTreeUri else "",
+            albumId = if (vm.sourceKind == SourceKind.ALBUM) vm.albumId else 0L,
+            albumName = if (vm.sourceKind == SourceKind.ALBUM) vm.albumName else "",
+            sourceLabel = when (vm.sourceKind) {
+                SourceKind.ALBUM -> "相册 · ${vm.albumName}"
+                SourceKind.FOLDER -> vm.sourceLabel
             },
-            remoteDir = remoteDir.trim('/'),
+            remoteDir = vm.remoteDir.trim('/'),
             includeVideos = binding.swVideos.isChecked,
             wifiOnly = binding.swWifi.isChecked,
             chargingOnly = binding.swCharging.isChecked,
@@ -481,16 +261,16 @@ class ProfileActivity : AppCompatActivity() {
             autoOnOpen = binding.swAutoOpen.isChecked,
             maxPerRun = maxPerRun,
             retryCount = retry,
-            layout = layout,
+            layout = vm.layout,
             conflict = readConflict(),
             dedup = binding.swDedup.isChecked,
             dedupRecycle = binding.swDedupRecycle.isChecked,
             parallelUpload = binding.swParallel.isChecked,
-            wifiSsid = wifiSsid.trim(),
+            wifiSsid = vm.wifiSsid.trim(),
             scheduleEnabled = binding.swSchedule.isChecked,
-            scheduleDays = scheduleDays,
-            scheduleStartMinute = scheduleStartMinute,
-            scheduleWindowHours = scheduleWindowHours,
+            scheduleDays = vm.scheduleDays,
+            scheduleStartMinute = vm.scheduleStartMinute,
+            scheduleWindowHours = vm.scheduleWindowHours,
         )
 
         val running = runCtl.live.value?.profileId == profile.id
@@ -508,64 +288,15 @@ class ProfileActivity : AppCompatActivity() {
         }
         // 改名后顶部状态卡不能还挂着旧名字；不影响历史记录里本次执行的名称
         runCtl.rename(profile.id, profile.name)
-        val dedupText = when {
-            !profile.dedup -> "）"
-            profile.dedupRecycle -> "，跨目录去重开（删除进回收站）" + "）"
-            else -> "，跨目录去重开（直接删除）" + "）"
-        }
-        runCatching { ScheduleWorker.ensureScheduled(this) }
-        val triggerText = buildString {
-            if (profile.wifiSsid.isNotBlank()) append("，仅限 Wi-Fi「${profile.wifiSsid}」")
-            if (profile.scheduleEnabled) {
-                append("，定时窗口：")
-                append(
-                    ScheduleWindow.describe(
-                        ScheduleWindow.parseDays(profile.scheduleDays),
-                        profile.scheduleStartMinute,
-                        profile.scheduleWindowHours,
-                    )
-                )
-            }
-            if (!profile.parallelUpload) append("，小文件串行上传")
-        }
-        logs.log(
-            "任务已保存：${profile.name}（${profile.displaySource} → ${profile.remoteDirText}" +
-                "，${profile.layout.label}，同名${profile.conflict.label}" + dedupText + triggerText
-        )
-        if (scopeChanged) {
-            logs.log("「${profile.name}」的备份源/目标目录/保存类型已变更，增量清单将在下次执行时重建")
-        }
+        logs.log(vm.savedLogText(profile))
+        if (scopeChanged) { logs.log(ProfileViewModel.scopeChangedHint(profile.name)) }
 
         // 勾了「打开 App 时自动执行」就当场跑一次。但**正在跑的那份**不能再踢一次：
         // 本轮用的是开始时的快照，重复请求只会变成"跑完再原样跑一遍"。
         if (running) {
             logs.log("「${profile.name}」正在执行中，本次保存不重复启动；修改在下次执行生效")
         } else if (profile.autoOnOpen) {
-            // 同样过服务器门禁：连不到就不启动（也不写历史），日志说明原因。
-            // 这里不额外 toast，避免覆盖正在显示的「已保存」提示。
-            val taskName = profile.name
-            lifecycleScope.launch {
-                val reachable = withContext(Dispatchers.IO) {
-                    scheduler.isReachable(this@ProfileActivity)
-                }
-                val decision = RunGateDecision.decide(reachable, RunGateDecision.Entry.ON_ENABLE)
-                if (!decision.allowed) {
-                    logs.log(decision.message)
-                    return@launch
-                }
-                BackupService.startBatch(
-                    this@ProfileActivity,
-                    listOf(profile.id),
-                    BackupService.TRIGGER_ON_ENABLE,
-                )
-                logs.log(
-                    if (otherRunning) {
-                        "「$taskName」已加入执行队列，当前任务结束后开始"
-                    } else {
-                        "「$taskName」已开启打开 App 自动执行，立即执行一次"
-                    }
-                )
-            }
+            runAfterEnableGate(profile, otherRunning)
         }
 
         toast(
@@ -576,6 +307,33 @@ class ProfileActivity : AppCompatActivity() {
             }
         )
         finish()
+    }
+
+    /** 同样过服务器门禁：连不到就不启动（也不写历史），日志说明原因；不额外 toast 覆盖「已保存」提示。 */
+    private fun runAfterEnableGate(profile: BackupProfile, otherRunning: Boolean) {
+        val taskName = profile.name
+        lifecycleScope.launch {
+            val reachable = withContext(Dispatchers.IO) {
+                scheduler.isReachable(this@ProfileActivity)
+            }
+            val decision = RunGateDecision.decide(reachable, RunGateDecision.Entry.ON_ENABLE)
+            if (!decision.allowed) {
+                logs.log(decision.message)
+                return@launch
+            }
+            BackupService.startBatch(
+                this@ProfileActivity,
+                listOf(profile.id),
+                BackupService.TRIGGER_ON_ENABLE,
+            )
+            logs.log(
+                if (otherRunning) {
+                    "「$taskName」已加入执行队列，当前任务结束后开始"
+                } else {
+                    "「$taskName」已开启打开 App 自动执行，立即执行一次"
+                }
+            )
+        }
     }
 
     private fun confirmDelete() {
@@ -607,8 +365,27 @@ class ProfileActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun toast(message: String) {
+    override fun log(message: String) {
+        logs.log(message)
+    }
+
+    override fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    override fun refreshSourceViews() = updateSourceViews()
+
+    override fun refreshRemoteViews() = updateRemoteViews()
+
+    override fun refreshWifiViews() = updateWifiViews()
+
+    override fun refreshWifiViewsPost() {
+        binding.tvWifiSsid.post { updateWifiViews() }
+    }
+
+    override fun onScheduleApplied() {
+        binding.swSchedule.isChecked = true
+        updateScheduleViews()
     }
 
     companion object {

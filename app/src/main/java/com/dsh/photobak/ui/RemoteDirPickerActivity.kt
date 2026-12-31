@@ -14,7 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import com.dsh.photobak.data.SmbConnection
 import com.dsh.photobak.databinding.ActivityRemotePickerBinding
 import com.dsh.photobak.databinding.ItemDirEntryBinding
-import com.dsh.photobak.smb.SmbClient
+import com.dsh.photobak.smb.RemoteBrowser
 import com.dsh.photobak.smb.SmbEntry
 import com.dsh.photobak.util.SmbErrors
 import kotlinx.coroutines.Dispatchers
@@ -96,11 +96,11 @@ class RemoteDirPickerActivity : AppCompatActivity() {
     }
 
     private fun loadEntries(): List<SmbEntry> {
-        val client = SmbClient(connection, logs::log)
+        val browser = RemoteBrowser(connection, logs::log)
         return if (showShares) {
-            client.listShares().map { SmbEntry(it, true) }
+            browser.listShares().map { SmbEntry(it, true) }
         } else {
-            client.listDirs(share, path)
+            browser.listDirs(share, path)
         }
     }
 
@@ -179,7 +179,7 @@ class RemoteDirPickerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             binding.btnNewFolder.isEnabled = false
             val error = withContext(Dispatchers.IO) {
-                runCatching { SmbClient(connection, logs::log).createDir(share, target) }.exceptionOrNull()
+                runCatching { RemoteBrowser(connection, logs::log).createDir(share, target) }.exceptionOrNull()
             }
             binding.btnNewFolder.isEnabled = true
 
@@ -210,7 +210,7 @@ class RemoteDirPickerActivity : AppCompatActivity() {
         lifecycleScope.launch {
             binding.btnDeleteFolder.isEnabled = false
             val error = withContext(Dispatchers.IO) {
-                runCatching { SmbClient(connection, logs::log).deleteEmptyDir(share, target) }.exceptionOrNull()
+                runCatching { RemoteBrowser(connection, logs::log).deleteEmptyDir(share, target) }.exceptionOrNull()
             }
             if (error == null) {
                 logs.log("已删除远程目录：$target")
