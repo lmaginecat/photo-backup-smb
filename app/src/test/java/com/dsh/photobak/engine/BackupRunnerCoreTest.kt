@@ -453,6 +453,40 @@ class BackupRunnerCoreTest {
     }
 
     @Test
+    fun `覆盖策略与分层布局透传给上传`() = runBlocking {
+        val h = EngineHarness(
+            profile = EngineHarness.defaultProfile().copy(
+                conflict = ConflictPolicy.OVERWRITE,
+                layout = Layout.YEAR_MONTH,
+            )
+        )
+        h.files = listOf(a)
+
+        val out = h.run()
+
+        assertTrue(out.ok)
+        assertEquals(1, h.smb.uploads.size)
+        assertEquals(ConflictPolicy.OVERWRITE, h.smb.uploads[0].policy)
+        assertEquals(Layout.YEAR_MONTH, h.smb.uploads[0].layout)
+        assertEquals("Backup/Camera", h.smb.uploads[0].remoteBase)
+    }
+
+    @Test
+    fun `重命名策略透传给上传`() = runBlocking {
+        val h = EngineHarness(
+            profile = EngineHarness.defaultProfile().copy(conflict = ConflictPolicy.RENAME)
+        )
+        h.files = listOf(a)
+
+        val out = h.run()
+
+        assertTrue(out.ok)
+        assertEquals(1, h.smb.uploads.size)
+        assertEquals(ConflictPolicy.RENAME, h.smb.uploads[0].policy)
+        assertEquals(Layout.FLAT, h.smb.uploads[0].layout)
+    }
+
+    @Test
     fun `过期part每目录每轮只清一次并记日志`() = runBlocking {
         val h = EngineHarness(profile = EngineHarness.defaultProfile().copy(parallelUpload = false))
         h.files = listOf(a, b)

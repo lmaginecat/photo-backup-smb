@@ -608,180 +608,15 @@ class BackupRunner(private val deps: EngineDeps) {
         // ------------------------------------------------------------------ 主流程
 
         suspend fun execute(): EngineOutcome {
-            try {
+            return try {
                 deps.log(
                     "开始备份「${record.profileName}」（触发：$trigger${if (forceAll) "，全量" else ""}）"
                 )
                 deps.tracker.start(profile.id, record.profileName)
-
-                // ---- 1. 预检 ----
-                if (!profile.isValid) {
-                    return finish(
-                        BackupStatus.SKIPPED,
-                        if (profile.sourceKind == SourceKind.ALBUM) {
-                            "任务配置不完整：请先选择要备份的相册"
-                        } else {
-                            "任务配置不完整：请先选择源目录"
-                        },
-                    )
-                }
-                if (!connection.isValid) {
-                    return finish(BackupStatus.FAILED, "连接信息不完整：服务器、共享名、用户名不能为空")
-                }
-                val blocked = deps.checkConditions(profile)
-                if (blocked != null) {
-                    if (checkTriggerConditions) return finish(BackupStatus.SKIPPED, blocked)
-                    // 手动执行不看触发条件：留下明确日志便于事后解释
-                    deps.log("手动执行：$blocked（本次忽略触发条件）")
-                }
-
-                // ---- 2. 扫描 ----
-                deps.tracker.phase(RunState.Phase.SCAN)
-                deps.log("正在扫描${if (profile.sourceKind == SourceKind.ALBUM) "相册" else "源目录"}…")
-                val files = deps.scan(profile)
-                if (files.isEmpty() && profile.sourceKind == SourceKind.ALBUM &&
-                    !deps.albumExists(profile)
-                ) {
-                    // 相册被删/改名/存储重挂载后 bucketId 会失效，必须给出可操作的提示
-                    return finish(
-                        BackupStatus.FAILED,
-                        "相册「${profile.albumName}」不存在或无法访问，请重新选择相册",
-                    )
-                }
-                if (files.isEmpty()) {
-                    val what = if (profile.includeVideos) "图片/视频" else "图片"
-                    val where = if (profile.sourceKind == SourceKind.ALBUM) "相册" else "源目录"
-                    return finish(BackupStatus.SKIPPED, "${where}内没有可备份的${what}")
-                }
-                // 扫描期间用户可能已点了暂停：在进入远端校验/上传前停住
-                checkpoint()
-
-                // ---- 3. 计划：增量切分 + 去重台账 ----
-                index = deps.indexFactory(profile)
-                val indexed = if (forceAll) emptyList() else files.filter { index.contains(it.indexKey) }
-                val fresh = if (forceAll) files else files.filterNot { index.contains(it.indexKey) }
-
-                when (val tombstones = resolveTombstones(files)) {
-                    is Tombstones.Failed -> return finish(BackupStatus.FAILED, tombstones.message)
-                    is Tombstones.Resolved -> {
-                        tombstoned.clear()
-                        tombstoned += tombstones.keys
-                    }
-                }
-
-                // ---- 4. 远端校验 ----
-                val remoteMissing = verifyRemote(indexed, tombstoned)
-
-                // 停止/暂停检查点：远端校验可能扫很多目录，用户此时点停止要尽快退出
-                checkpoint()
-
-                val pending = if (forceAll) files else fresh.filterNot { it.indexKey in tombstoned } + remoteMissing
-                deps.log(
-                    "扫描 ${files.size} 项，待备份 ${pending.size} 项" +
-                        if (forceAll) "（全量模式，忽略增量索引）" else ""
-                )
-
-                // ---- 5. 空轮 ----
-                if (pending.isEmpty()) {
-                    // 没有新文件不代表没有事要做：上一轮可能因为限流/中断留下了重复副本
-                    val deduped = dedupOnce()
-                    val message = buildString {
-                        append("无新文件，已是最新状态")
-                        if (dedupSkipped > 0) append("；$dedupSkipped 项重复副本保留在其它目录")
-                        if (deduped > 0) append("；去重清理 $deduped 项重复副本")
-                    }
-                    return finish(
-                        BackupStatus.SUCCESS,
-                        message,
-                        scanned = files.size,
-                        deduped = deduped,
-                        // 自动检查且什么都没做：不写历史，避免空轮次把历史刷大；
-                        // 手动执行永远记一条，用户点了要有结果可看。
-                        recordHistory = HistoryPolicy.recordNoNewFiles(checkTriggerConditions, deduped),
-                    )
-                }
-
-                // 真的要开始处理文件了：先把「进行中」记录落盘，进程被杀时界面能识别为已中断
-                if (!recordPersisted) writeHistory(record, "写入")
-
-                // ---- 6. 上传：切片 → 空间预检 → 串行/并行波 ----
-                val smb = openClient()
-                // 全量模式一次处理完：它不吃增量索引，若也按单次上限切片，每轮都会从
-                // pending 头部取同样几个文件，永远推不动。非全量走切片，靠索引推进。
-                val planned = if (forceAll) pending else pending.take(profile.maxPerRun.coerceAtLeast(1))
-                val batch = spacePrecheck(smb, planned, record.id)
-
-                if (batch.size > 1) {
-                    deps.log(
-                        "本轮处理 ${batch.size} 项，共 ${Formats.size(batch.sumOf { it.size })}" +
-                            if (profile.parallelUpload && batch.any { isSmallForParallel(it) }) {
-                                "（小文件最多 ${UploadPipeline.PARALLEL_WORKERS} 路并行）"
-                            } else {
-                                ""
-                            }
-                    )
-                }
-                var aborted = runUploadPhase(smb, batch)
-
-                // ---- 7. 收尾：尾部去重 → 状态/文案 ----
-                val remaining = pending.size - uploaded - skipped - failed
-                val dedupe = finalizeDedup(aborted, remaining)
-                aborted = dedupe.aborted
-                val deduped = dedupe.deduped
-
-                val status = when {
-                    aborted -> BackupStatus.SKIPPED
-                    // 空间不足导致一项都没处理：不算失败，明确归到「已跳过」
-                    failed == 0 && uploaded == 0 && skipped == 0 && spaceDeferred > 0 -> BackupStatus.SKIPPED
-                    failed == 0 -> BackupStatus.SUCCESS
-                    uploaded == 0 && skipped == 0 -> BackupStatus.FAILED
-                    else -> BackupStatus.PARTIAL
-                }
-                val message = if (aborted) {
-                    buildString {
-                        append(deps.control.stopMessage())
-                        if (uploaded > 0) append("：已上传 $uploaded 项") else append("：未上传新文件")
-                        if (skipped > 0) append("，跳过 $skipped 项")
-                        if (failed > 0) append("，失败 $failed 项")
-                        if (remaining > 0) append("，剩余 $remaining 项待下次")
-                        if (dedupSkipped > 0) append("，重复副本保留 $dedupSkipped 项")
-                        if (deduped > 0) append("，去重 $deduped 项")
-                    }
-                } else {
-                    buildString {
-                        if (uploaded > 0) {
-                            append("上传 $uploaded 项")
-                        } else if (spaceDeferred > 0 && skipped == 0 && failed == 0) {
-                            append("空间不足，未上传")
-                        } else {
-                            append("没有新上传")
-                        }
-                        if (skipped > 0) append("，跳过 $skipped 项")
-                        if (failed > 0) append("，失败 $failed 项")
-                        if (spaceDeferred > 0) append("，空间不足 $spaceDeferred 项留待下次")
-                        else spaceFree?.let { append("，远端剩余 ${Formats.size(it)}") }
-                        if (remaining > 0) append("，剩余 $remaining 项待下次")
-                        if (dedupSkipped > 0) append("，重复副本保留 $dedupSkipped 项")
-                        if (deduped > 0) append("，去重 $deduped 项")
-                    }
-                }
-
-                return finish(
-                    status = status,
-                    message = message,
-                    uploaded = uploaded,
-                    failed = failed,
-                    skipped = skipped,
-                    remaining = remaining,
-                    scanned = files.size,
-                    bytes = bytes,
-                    deduped = deduped,
-                    deferred = spaceDeferred,
-                    aborted = aborted,
-                )
+                runSteps()
             } catch (a: RunAbortedException) {
                 // 停止/暂停期间后台服务被关闭：本轮按已停止收尾（已上传的索引已落盘）
-                return finish(
+                finish(
                     BackupStatus.SKIPPED,
                     deps.control.stopMessage(),
                     aborted = true,
@@ -796,7 +631,7 @@ class BackupRunner(private val deps: EngineDeps) {
                 throw c
             } catch (s: SecurityException) {
                 // MediaStore 查询缺 READ_MEDIA_* 权限时抛这个，给出可操作的处置方式
-                return finish(
+                finish(
                     BackupStatus.FAILED,
                     "缺少读取相册权限，请在系统设置里授权后重试，或改用「选择目录」",
                 )
@@ -805,12 +640,193 @@ class BackupRunner(private val deps: EngineDeps) {
                 // 这类 Error，漏出去会直接终止进程（用户看到的就是"闪退"）。
                 val friendly = SmbErrors.describe(t)
                 deps.log("备份失败详情：${friendly.detail}")
-                return finish(
+                finish(
                     BackupStatus.FAILED,
                     "备份失败：${friendly.text}",
                 )
             }
         }
+
+        /** 主流程 7 步：任何一步提前收尾时直接返回该步的 [EngineOutcome]。 */
+        private suspend fun runSteps(): EngineOutcome {
+            preflightOrFinish()?.let { return it }
+
+            // ---- 2. 扫描 ----
+            deps.tracker.phase(RunState.Phase.SCAN)
+            deps.log("正在扫描${if (profile.sourceKind == SourceKind.ALBUM) "相册" else "源目录"}…")
+            val files = deps.scan(profile)
+            scanEmptyOrFinish(files)?.let { return it }
+            // 扫描期间用户可能已点了暂停：在进入远端校验/上传前停住
+            checkpoint()
+
+            // ---- 3. 计划：增量切分 + 去重台账 ----
+            index = deps.indexFactory(profile)
+            val indexed = if (forceAll) emptyList() else files.filter { index.contains(it.indexKey) }
+            val fresh = if (forceAll) files else files.filterNot { index.contains(it.indexKey) }
+            when (val tombstones = resolveTombstones(files)) {
+                is Tombstones.Failed -> return finish(BackupStatus.FAILED, tombstones.message)
+                is Tombstones.Resolved -> {
+                    tombstoned.clear()
+                    tombstoned += tombstones.keys
+                }
+            }
+
+            // ---- 4. 远端校验 ----
+            val remoteMissing = verifyRemote(indexed, tombstoned)
+            // 停止/暂停检查点：远端校验可能扫很多目录，用户此时点停止要尽快退出
+            checkpoint()
+            val pending = if (forceAll) files else fresh.filterNot { it.indexKey in tombstoned } + remoteMissing
+            deps.log(
+                "扫描 ${files.size} 项，待备份 ${pending.size} 项" +
+                    if (forceAll) "（全量模式，忽略增量索引）" else ""
+            )
+
+            // ---- 5. 空轮 ----
+            if (pending.isEmpty()) return finishEmptyRound(files)
+
+            // ---- 6. 上传：切片 → 空间预检 → 串行/并行波 ----
+            // 真的要开始处理文件了：先把「进行中」记录落盘，进程被杀时界面能识别为已中断
+            if (!recordPersisted) writeHistory(record, "写入")
+            val smb = openClient()
+            // 全量模式一次处理完：它不吃增量索引，若也按单次上限切片，每轮都会从
+            // pending 头部取同样几个文件，永远推不动。非全量走切片，靠索引推进。
+            val planned = if (forceAll) pending else pending.take(profile.maxPerRun.coerceAtLeast(1))
+            val batch = spacePrecheck(smb, planned, record.id)
+            logBatch(batch)
+            var aborted = runUploadPhase(smb, batch)
+
+            // ---- 7. 收尾：尾部去重 → 状态/文案 ----
+            val remaining = pending.size - uploaded - skipped - failed
+            val dedupe = finalizeDedup(aborted, remaining)
+            aborted = dedupe.aborted
+            val deduped = dedupe.deduped
+            return finish(
+                status = resolveStatus(aborted),
+                message = buildResultMessage(aborted, remaining, deduped),
+                uploaded = uploaded,
+                failed = failed,
+                skipped = skipped,
+                remaining = remaining,
+                scanned = files.size,
+                bytes = bytes,
+                deduped = deduped,
+                deferred = spaceDeferred,
+                aborted = aborted,
+            )
+        }
+
+        /** 第 1 步预检：配置 / 连接 / 触发条件；需提前收尾时返回结果，否则 null。 */
+        private fun preflightOrFinish(): EngineOutcome? {
+            if (!profile.isValid) {
+                return finish(
+                    BackupStatus.SKIPPED,
+                    if (profile.sourceKind == SourceKind.ALBUM) {
+                        "任务配置不完整：请先选择要备份的相册"
+                    } else {
+                        "任务配置不完整：请先选择源目录"
+                    },
+                )
+            }
+            if (!connection.isValid) {
+                return finish(BackupStatus.FAILED, "连接信息不完整：服务器、共享名、用户名不能为空")
+            }
+            val blocked = deps.checkConditions(profile) ?: return null
+            if (checkTriggerConditions) return finish(BackupStatus.SKIPPED, blocked)
+            // 手动执行不看触发条件：留下明确日志便于事后解释
+            deps.log("手动执行：$blocked（本次忽略触发条件）")
+            return null
+        }
+
+        /** 扫描为空时的收尾：相册失效按失败提示，否则按「没有可备份项」跳过。 */
+        private fun scanEmptyOrFinish(files: List<EngineFile>): EngineOutcome? {
+            if (files.isEmpty() && profile.sourceKind == SourceKind.ALBUM &&
+                !deps.albumExists(profile)
+            ) {
+                // 相册被删/改名/存储重挂载后 bucketId 会失效，必须给出可操作的提示
+                return finish(
+                    BackupStatus.FAILED,
+                    "相册「${profile.albumName}」不存在或无法访问，请重新选择相册",
+                )
+            }
+            if (files.isEmpty()) {
+                val what = if (profile.includeVideos) "图片/视频" else "图片"
+                val where = if (profile.sourceKind == SourceKind.ALBUM) "相册" else "源目录"
+                return finish(BackupStatus.SKIPPED, "${where}内没有可备份的${what}")
+            }
+            return null
+        }
+
+        /** 空轮收尾：先做一次去重（上轮限流/中断可能留下重复副本），再按 [HistoryPolicy] 决定是否写历史。 */
+        private suspend fun finishEmptyRound(files: List<EngineFile>): EngineOutcome {
+            val deduped = dedupOnce()
+            val message = buildString {
+                append("无新文件，已是最新状态")
+                if (dedupSkipped > 0) append("；$dedupSkipped 项重复副本保留在其它目录")
+                if (deduped > 0) append("；去重清理 $deduped 项重复副本")
+            }
+            return finish(
+                BackupStatus.SUCCESS,
+                message,
+                scanned = files.size,
+                deduped = deduped,
+                // 自动检查且什么都没做：不写历史，避免空轮次把历史刷大；
+                // 手动执行永远记一条，用户点了要有结果可看。
+                recordHistory = HistoryPolicy.recordNoNewFiles(checkTriggerConditions, deduped),
+            )
+        }
+
+        /** 本轮处理项数 >1 时的开工日志（含并行提示）。 */
+        private fun logBatch(batch: List<EngineFile>) {
+            if (batch.size <= 1) return
+            deps.log(
+                "本轮处理 ${batch.size} 项，共 ${Formats.size(batch.sumOf { it.size })}" +
+                    if (profile.parallelUpload && batch.any { isSmallForParallel(it) }) {
+                        "（小文件最多 ${UploadPipeline.PARALLEL_WORKERS} 路并行）"
+                    } else {
+                        ""
+                    }
+            )
+        }
+
+        private fun resolveStatus(aborted: Boolean): BackupStatus = when {
+            aborted -> BackupStatus.SKIPPED
+            // 空间不足导致一项都没处理：不算失败，明确归到「已跳过」
+            failed == 0 && uploaded == 0 && skipped == 0 && spaceDeferred > 0 -> BackupStatus.SKIPPED
+            failed == 0 -> BackupStatus.SUCCESS
+            uploaded == 0 && skipped == 0 -> BackupStatus.FAILED
+            else -> BackupStatus.PARTIAL
+        }
+
+        /** 本轮结果文案：中止/正常两套口径，与 v1.7.1 逐段一致。 */
+        private fun buildResultMessage(aborted: Boolean, remaining: Int, deduped: Int): String =
+            if (aborted) {
+                buildString {
+                    append(deps.control.stopMessage())
+                    if (uploaded > 0) append("：已上传 $uploaded 项") else append("：未上传新文件")
+                    if (skipped > 0) append("，跳过 $skipped 项")
+                    if (failed > 0) append("，失败 $failed 项")
+                    if (remaining > 0) append("，剩余 $remaining 项待下次")
+                    if (dedupSkipped > 0) append("，重复副本保留 $dedupSkipped 项")
+                    if (deduped > 0) append("，去重 $deduped 项")
+                }
+            } else {
+                buildString {
+                    if (uploaded > 0) {
+                        append("上传 $uploaded 项")
+                    } else if (spaceDeferred > 0 && skipped == 0 && failed == 0) {
+                        append("空间不足，未上传")
+                    } else {
+                        append("没有新上传")
+                    }
+                    if (skipped > 0) append("，跳过 $skipped 项")
+                    if (failed > 0) append("，失败 $failed 项")
+                    if (spaceDeferred > 0) append("，空间不足 $spaceDeferred 项留待下次")
+                    else spaceFree?.let { append("，远端剩余 ${Formats.size(it)}") }
+                    if (remaining > 0) append("，剩余 $remaining 项待下次")
+                    if (dedupSkipped > 0) append("，重复副本保留 $dedupSkipped 项")
+                    if (deduped > 0) append("，去重 $deduped 项")
+                }
+            }
     }
 
     companion object {

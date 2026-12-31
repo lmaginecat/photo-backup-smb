@@ -46,8 +46,8 @@ class SmbWriter(
         /** 已写入远端的字节数，每 128 KB 回调一次。用于进度条与心跳日志。 */
         onBytes: ((Long) -> Unit)? = null,
         /**
-         * 手动暂停检查点：每 128 KB 写入前调用一次，阻塞到用户继续（或抛出
-         * [com.dsh.photobak.backup.PauseAbortedException] 中止）。抛出时清理本次临时文件，
+         * 手动暂停/停止检查点：每 128 KB 写入前调用一次，阻塞到用户继续（或抛出
+         * 调用方定义的中止异常，如 engine 的 `RunAbortedException`）。抛出时清理本次临时文件，
          * 不会误删远端已有备份。
          */
         checkpoint: (() -> Unit)? = null,

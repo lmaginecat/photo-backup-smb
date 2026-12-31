@@ -100,11 +100,3 @@ class PauseGate {
         }
     }
 }
-
-/**
- * 暂停等待被中止（暂停期间后台服务停止等）。
- *
- * 沿 `SmbClient.upload` → `BackupEngine` 的调用链向上抛：上传会先清理本次临时文件，
- * 重试逻辑不会把它当成网络错误重试，引擎保留已上传计数并按「已停止」收尾。
- */
-class PauseAbortedException : RuntimeException("已暂停的备份被中止")
