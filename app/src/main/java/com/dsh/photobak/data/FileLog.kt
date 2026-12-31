@@ -1,7 +1,5 @@
 package com.dsh.photobak.data
 
-import org.json.JSONObject
-
 enum class FileAction(val label: String) {
     UPLOADED("已上传"),
     SKIPPED("已跳过"),
@@ -33,27 +31,4 @@ data class FileLog(
     val action: FileAction,
     val message: String = "",
     val at: Long = System.currentTimeMillis(),
-) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("batchId", batchId)
-        .put("profileId", profileId)
-        .put("name", name)
-        .put("remotePath", remotePath)
-        .put("size", size)
-        .put("action", action.name)
-        .put("message", message)
-        .put("at", at)
-
-    companion object {
-        fun fromJson(o: JSONObject): FileLog = FileLog(
-            batchId = o.optString("batchId"),
-            profileId = o.optString("profileId"),
-            name = o.optString("name"),
-            remotePath = o.optString("remotePath"),
-            size = o.optLong("size"),
-            action = FileAction.fromName(o.optString("action")),
-            message = o.optString("message"),
-            at = o.optLong("at"),
-        )
-    }
-}
+)

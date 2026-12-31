@@ -1,6 +1,7 @@
 package com.dsh.photobak.data
 
 import android.content.Context
+import com.dsh.photobak.data.codec.DedupPendingCodec
 import com.dsh.photobak.util.DedupPending
 import com.dsh.photobak.util.LogBus
 import com.dsh.photobak.util.RecycleBin
@@ -19,12 +20,12 @@ class DedupPendingStore(context: Context) {
 
     fun load(): DedupPending? {
         val text = sp.getString(K_PENDING, null) ?: return null
-        return DedupPending.parse(text)
+        return DedupPendingCodec.parse(text)
     }
 
     fun save(pending: DedupPending) {
         sp.edit()
-            .putString(K_PENDING, pending.toJson().toString())
+            .putString(K_PENDING, DedupPendingCodec.encodeToString(pending))
             // 新的待确认计划覆盖旧确认
             .remove(K_APPROVED_PROFILE)
             .remove(K_APPROVED_COUNT)

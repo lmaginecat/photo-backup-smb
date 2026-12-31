@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "batchId": "b-1",
+      "profileId": "p1",
+      "name": "IMG_0001.jpg",
+      "remotePath": "PhotoBackup/Camera/IMG_0001.jpg",
+      "size": 3145728,
+      "action": "UPLOADED",
+      "message": "",
+      "at": 1766800001000
+    },
+    {
+      "batchId": "b-1",
+      "profileId": "p1",
+      "name": "IMG_0002.jpg",
+      "remotePath": "PhotoBackup/Camera/IMG_0002.jpg",
+      "size": 2097152,
+      "action": "SKIPPED",
+      "message": "远端已存在",
+      "at": 1766800002000
+    },
+    {
+      "batchId": "b-1",
+      "profileId": "p1",
+      "name": "IMG_0003.jpg",
+      "remotePath": "PhotoBackup/Camera/IMG_0003.jpg",
+      "size": 1048576,
+      "action": "FAILED",
+      "message": "timeout",
+      "at": 1766800003000
+    },
+    {
+      "batchId": "b-1",
+      "profileId": "p1",
+      "name": "IMG_0001 (1).jpg",
+      "remotePath": "PhotoBackup/Camera/IMG_0001 (1).jpg",
+      "size": 3145728,
+      "action": "DEDUP",
+      "message": "移入回收站",
+      "at": 1766800004000
+    },
+    {
+      "batchId": "b-2",
+      "profileId": "p1",
+      "name": "VID_0004.mp4",
+      "remotePath": "PhotoBackup/Camera/VID_0004.mp4",
+      "size": 104857600,
+      "action": "DEFERRED",
+      "message": "远端空间不足",
+      "at": 1766800005000
+    },
+    {
+      "batchId": "b-orphan",
+      "profileId": "p9",
+      "name": "old.jpg",
+      "remotePath": "old.jpg",
+      "size": 10,
+      "action": "WEIRD_ACTION",
+      "message": "未知动作",
+      "at": 1766800006000
+    }
+  ]
+}

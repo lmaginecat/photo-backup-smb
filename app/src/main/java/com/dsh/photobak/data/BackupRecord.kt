@@ -1,7 +1,5 @@
 package com.dsh.photobak.data
 
-import org.json.JSONObject
-
 enum class BackupStatus(val label: String) {
     RUNNING("进行中"),
     SUCCESS("成功"),
@@ -46,47 +44,4 @@ data class BackupRecord(
 ) {
     val durationMs: Long
         get() = if (finishedAt > startedAt) finishedAt - startedAt else 0L
-
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id)
-        .put("profileId", profileId)
-        .put("profileName", profileName)
-        .put("sourceLabel", sourceLabel)
-        .put("targetPath", targetPath)
-        .put("trigger", trigger)
-        .put("startedAt", startedAt)
-        .put("finishedAt", finishedAt)
-        .put("status", status.name)
-        .put("uploaded", uploaded)
-        .put("failed", failed)
-        .put("skipped", skipped)
-        .put("deduped", deduped)
-        .put("remaining", remaining)
-        .put("scanned", scanned)
-        .put("bytes", bytes)
-        .put("fullScan", fullScan)
-        .put("message", message)
-
-    companion object {
-        fun fromJson(o: JSONObject): BackupRecord = BackupRecord(
-            id = o.optString("id"),
-            profileId = o.optString("profileId"),
-            profileName = o.optString("profileName"),
-            sourceLabel = o.optString("sourceLabel"),
-            targetPath = o.optString("targetPath"),
-            trigger = o.optString("trigger"),
-            startedAt = o.optLong("startedAt"),
-            finishedAt = o.optLong("finishedAt"),
-            status = BackupStatus.fromName(o.optString("status")),
-            uploaded = o.optInt("uploaded"),
-            failed = o.optInt("failed"),
-            skipped = o.optInt("skipped"),
-            deduped = o.optInt("deduped"),
-            remaining = o.optInt("remaining"),
-            scanned = o.optInt("scanned"),
-            bytes = o.optLong("bytes"),
-            fullScan = o.optBoolean("fullScan", false),
-            message = o.optString("message"),
-        )
-    }
 }

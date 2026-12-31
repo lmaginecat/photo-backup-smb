@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "deletedPath": "PhotoBackup/Old/IMG_0001.jpg",
+      "keeperPath": "PhotoBackup/Camera/IMG_0001.jpg",
+      "size": 3145728,
+      "at": 1766800000000
+    },
+    {
+      "deletedPath": "/PhotoBackup/Backup2/IMG_0002.jpg/",
+      "keeperPath": "\\PhotoBackup\\Camera\\IMG_0002.jpg",
+      "size": 2097152,
+      "at": 1766800100000
+    },
+    {
+      "deletedPath": "   ",
+      "keeperPath": "PhotoBackup/Camera/x.jpg",
+      "size": 1,
+      "at": 1
+    },
+    {
+      "deletedPath": "PhotoBackup/A/y.jpg",
+      "keeperPath": "",
+      "size": 2,
+      "at": 2
+    },
+    {
+      "deletedPath": "PhotoBackup/A/z.jpg",
+      "keeperPath": "PhotoBackup/B/z.jpg"
+    }
+  ]
+}

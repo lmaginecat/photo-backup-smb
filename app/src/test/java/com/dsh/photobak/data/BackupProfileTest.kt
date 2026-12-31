@@ -1,5 +1,6 @@
 package com.dsh.photobak.data
 
+import com.dsh.photobak.data.codec.ProfileListCodec
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,7 +28,7 @@ class BackupProfileTest {
             .put("autoEnabled", true)
             .put("maxPerRun", 300)
 
-        val profile = BackupProfile.fromJson(legacy)
+        val profile = ProfileListCodec.decodeProfile(legacy)
         assertEquals(SourceKind.FOLDER, profile.sourceKind)
         assertEquals(Layout.FLAT, profile.layout)
         assertEquals(ConflictPolicy.SKIP, profile.conflict)
@@ -58,7 +59,7 @@ class BackupProfileTest {
             dedup = true,
         )
 
-        val restored = BackupProfile.fromJson(profile.toJson())
+        val restored = ProfileListCodec.decodeProfile(ProfileListCodec.encodeProfile(profile))
         assertEquals(SourceKind.ALBUM, restored.sourceKind)
         assertEquals(1234L, restored.albumId)
         assertEquals("cycling", restored.albumName)
@@ -96,7 +97,7 @@ class BackupProfileTest {
         )
         assertTrue(profile.isValid)
 
-        val restored = BackupProfile.fromJson(profile.toJson())
+        val restored = ProfileListCodec.decodeProfile(ProfileListCodec.encodeProfile(profile))
         assertEquals(-1234567890L, restored.albumId)
         assertTrue(restored.isValid)
     }
@@ -108,7 +109,7 @@ class BackupProfileTest {
             .put("albumId", 99L)
             .put("albumName", "bb")
 
-        val profile = BackupProfile.fromJson(json)
+        val profile = ProfileListCodec.decodeProfile(json)
         assertEquals(SourceKind.ALBUM, profile.sourceKind)
         assertTrue(profile.isValid)
     }
@@ -122,7 +123,7 @@ class BackupProfileTest {
             dedup = true,
             dedupRecycle = false,
         )
-        val restored = BackupProfile.fromJson(profile.toJson())
+        val restored = ProfileListCodec.decodeProfile(ProfileListCodec.encodeProfile(profile))
         assertTrue(restored.dedup)
         assertFalse(restored.dedupRecycle)
     }
@@ -130,16 +131,16 @@ class BackupProfileTest {
     @Test
     fun `重试次数越界会被夹到合理范围`() {
         val json = JSONObject().put("name", "x").put("retryCount", 99)
-        assertEquals(5, BackupProfile.fromJson(json).retryCount)
+        assertEquals(5, ProfileListCodec.decodeProfile(json).retryCount)
 
         val negative = JSONObject().put("name", "x").put("retryCount", -3)
-        assertEquals(0, BackupProfile.fromJson(negative).retryCount)
+        assertEquals(0, ProfileListCodec.decodeProfile(negative).retryCount)
     }
 
     @Test
     fun `老配置默认开启并行上传 不绑定 Wi-Fi 不启用定时窗口`() {
         val legacy = JSONObject().put("name", "old")
-        val profile = BackupProfile.fromJson(legacy)
+        val profile = ProfileListCodec.decodeProfile(legacy)
         assertTrue(profile.parallelUpload)
         assertEquals("", profile.wifiSsid)
         assertFalse(profile.scheduleEnabled)
@@ -161,7 +162,7 @@ class BackupProfileTest {
             scheduleStartMinute = 23 * 60,
             scheduleWindowHours = 3,
         )
-        val restored = BackupProfile.fromJson(profile.toJson())
+        val restored = ProfileListCodec.decodeProfile(ProfileListCodec.encodeProfile(profile))
         assertFalse(restored.parallelUpload)
         assertEquals("HomeWiFi", restored.wifiSsid)
         assertTrue(restored.scheduleEnabled)
@@ -175,11 +176,11 @@ class BackupProfileTest {
         val json = JSONObject().put("name", "x")
             .put("scheduleStartMinute", 5000)
             .put("scheduleWindowHours", 99)
-        val profile = BackupProfile.fromJson(json)
+        val profile = ProfileListCodec.decodeProfile(json)
         assertEquals(1439, profile.scheduleStartMinute)
         assertEquals(6, profile.scheduleWindowHours)
 
         val low = JSONObject().put("name", "x").put("scheduleWindowHours", 0)
-        assertEquals(1, BackupProfile.fromJson(low).scheduleWindowHours)
+        assertEquals(1, ProfileListCodec.decodeProfile(low).scheduleWindowHours)
     }
 }

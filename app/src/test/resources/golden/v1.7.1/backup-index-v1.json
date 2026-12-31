@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "scope": "ALBUM|-1234567890|PhotoBackup/Camera|YEAR_MONTH",
+  "keys": [
+    "album|-1234567890|1001|IMG_0001.jpg|3145728|1766800000000",
+    "album|-1234567890|1002|IMG_0002.jpg|2097152|1766800001000"
+  ]
+}

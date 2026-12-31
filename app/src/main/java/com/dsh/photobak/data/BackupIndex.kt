@@ -1,7 +1,10 @@
 package com.dsh.photobak.data
 
 import android.content.Context
-import com.dsh.photobak.util.IndexCodec
+import com.dsh.photobak.data.codec.IndexCodec
+import com.dsh.photobak.data.codec.IndexDocument
+import com.dsh.photobak.data.storage.JsonStore
+import com.dsh.photobak.data.storage.StoreLocks
 import com.dsh.photobak.util.IndexScope
 import com.dsh.photobak.util.LogBus
 import java.io.File
@@ -14,20 +17,30 @@ import java.io.File
  * SHA-256）：既保持增量判断兼容，又让「校验备份」完整校验、重命名识别与哈希去重
  * 有据可依。旧文件（只有 keys）读取时哈希为空，不清空索引、不触发重传。
  *
- * JSON 文件持久化，不引入 Room 是为了避开 KSP/Room 的版本耦合。
- * 并发由 BackupEngine 的 Mutex 保证；索引自身方法全部 @Synchronized（并行上传会并发写）。
+ * v2.0：磁盘读写走 [JsonStore] + [IndexCodec]（统一损坏/路径锁/schemaVersion）；
+ * 内存 map + `dirty` + 调用方 5s 节流的 `flush()` 语义保持不变（C7 性能项）。
+ * 方法级 `@Synchronized` 保护内存 map，文件级由 [StoreLocks] 路径锁跨实例互斥。
  */
-class BackupIndex(
-    context: Context,
-    profileId: String,
-    /** 见 [com.dsh.photobak.util.IndexScope]：源/目标/结构变了，旧清单必须作废。 */
+class BackupIndex internal constructor(
+    private val file: File,
+    /** 见 [IndexScope]：源/目标/结构变了，旧清单必须作废。 */
     private val scope: String = "",
+    locks: StoreLocks = StoreLocks.default,
 ) {
 
-    private val file = File(
-        context.applicationContext.filesDir,
-        "backup-index-${profileId.ifBlank { "default" }}.json"
+    constructor(
+        context: Context,
+        profileId: String,
+        scope: String = "",
+    ) : this(
+        File(
+            context.applicationContext.filesDir,
+            "backup-index-${profileId.ifBlank { "default" }}.json"
+        ),
+        scope,
     )
+
+    private val store = JsonStore(file, IndexCodec, locks = locks)
     private val entries = LinkedHashMap<String, String>()
     private var dirty = false
 
@@ -39,30 +52,35 @@ class BackupIndex(
         if (!file.exists()) return
         // 索引损坏：坏文件已保留为 .corrupt；按"首次备份"重跑是安全方向
         //（最多多传/跳过，不会漏备），但仍要显式记日志，不能静默。
-        val decoded = try {
-            AtomicFiles.readJson(file) { IndexCodec.decode(it) }
+        val document = try {
+            store.read()
         } catch (e: CorruptDataException) {
             entries.clear()
             dirty = true
-            LogBus.log("增量索引损坏，已保留 ${file.name}${AtomicFiles.CORRUPT_SUFFIX}，本轮按首次备份处理")
+            runCatching {
+                LogBus.log("增量索引损坏，已保留 ${file.name}${AtomicFiles.CORRUPT_SUFFIX}，本轮按首次备份处理")
+            }
             return
         } ?: return
 
         runCatching {
-            entries.putAll(decoded.entries)
+            entries.putAll(document.entries)
 
             // 源/目标/结构变更后，旧清单不能再约束新一轮，否则会把"没传到新目录"的
             // 文件全判成已备份（用户看到：换了目录，结果是「无新文件」）。
-            if (scope.isNotBlank() && IndexScope.needsReset(decoded.scope, scope)) {
+            if (scope.isNotBlank() && IndexScope.needsReset(document.scope, scope)) {
                 entries.clear()
                 dirty = true
-                LogBus.log("任务配置已变更（备份源/目标目录/保存类型），增量清单已重置，本轮按首次备份处理")
-            } else if ((decoded.scope.isBlank() && scope.isNotBlank()) || decoded.legacy) {
+                runCatching {
+                    LogBus.log("任务配置已变更（备份源/目标目录/保存类型），增量清单已重置，本轮按首次备份处理")
+                }
+            } else if ((document.scope.isBlank() && scope.isNotBlank()) || document.legacy) {
                 // 老清单没有签名/没有哈希：接管它，下次 flush 补写，避免升级后全量重传
                 dirty = true
             }
+            Unit
         }.onFailure {
-            LogBus.log("索引读取失败：${it.message}")
+            runCatching { LogBus.log("索引读取失败：${it.message}") }
         }
     }
 
@@ -110,7 +128,7 @@ class BackupIndex(
     @Synchronized
     fun flush() {
         if (!dirty) return
-        AtomicFiles.writeText(file, IndexCodec.encode(scope, entries))
+        store.write(IndexDocument(scope = scope, entries = LinkedHashMap(entries)))
         dirty = false
     }
 

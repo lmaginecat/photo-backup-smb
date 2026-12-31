@@ -1,6 +1,5 @@
 package com.dsh.photobak.data
 
-import org.json.JSONObject
 import java.util.UUID
 
 /**
@@ -79,68 +78,4 @@ data class BackupProfile(
         }
 
     fun targetText(connection: SmbConnection): String = connection.uncPath(remoteDir)
-
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id)
-        .put("name", name)
-        .put("sourceKind", sourceKind.name)
-        .put("sourceTreeUri", sourceTreeUri)
-        .put("albumId", albumId)
-        .put("albumName", albumName)
-        .put("sourceLabel", sourceLabel)
-        .put("remoteDir", remoteDir)
-        .put("includeVideos", includeVideos)
-        .put("wifiOnly", wifiOnly)
-        .put("chargingOnly", chargingOnly)
-        .put("autoEnabled", autoEnabled)
-        .put("autoOnOpen", autoOnOpen)
-        .put("maxPerRun", maxPerRun)
-        .put("retryCount", retryCount)
-        .put("layout", layout.name)
-        .put("conflict", conflict.name)
-        .put("dedup", dedup)
-        .put("dedupRecycle", dedupRecycle)
-        .put("parallelUpload", parallelUpload)
-        .put("wifiSsid", wifiSsid)
-        .put("scheduleEnabled", scheduleEnabled)
-        .put("scheduleDays", scheduleDays)
-        .put("scheduleStartMinute", scheduleStartMinute)
-        .put("scheduleWindowHours", scheduleWindowHours)
-
-    companion object {
-        fun fromJson(o: JSONObject): BackupProfile {
-            val albumId = o.optLong("albumId", 0L)
-            // 老数据没有 sourceKind：有 albumId 视为相册，否则一律目录源
-            val kind = SourceKind.fromName(o.optString("sourceKind"))
-                ?: if (albumId != 0L) SourceKind.ALBUM else SourceKind.FOLDER
-
-            return BackupProfile(
-                id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
-                name = o.optString("name"),
-                sourceKind = kind,
-                sourceTreeUri = o.optString("sourceTreeUri"),
-                albumId = albumId,
-                albumName = o.optString("albumName"),
-                sourceLabel = o.optString("sourceLabel"),
-                remoteDir = o.optString("remoteDir"),
-                includeVideos = o.optBoolean("includeVideos", false),
-                wifiOnly = o.optBoolean("wifiOnly", true),
-                chargingOnly = o.optBoolean("chargingOnly", false),
-                autoEnabled = o.optBoolean("autoEnabled", false),
-                autoOnOpen = o.optBoolean("autoOnOpen", false),
-                maxPerRun = o.optInt("maxPerRun", 300),
-                retryCount = o.optInt("retryCount", 2).coerceIn(0, 5),
-                layout = Layout.fromName(o.optString("layout")) ?: Layout.FLAT,
-                conflict = ConflictPolicy.fromName(o.optString("conflict")) ?: ConflictPolicy.SKIP,
-                dedup = o.optBoolean("dedup", false),
-                dedupRecycle = o.optBoolean("dedupRecycle", true),
-                parallelUpload = o.optBoolean("parallelUpload", true),
-                wifiSsid = o.optString("wifiSsid").trim(),
-                scheduleEnabled = o.optBoolean("scheduleEnabled", false),
-                scheduleDays = o.optString("scheduleDays", "1,2,3,4,5,6,7"),
-                scheduleStartMinute = o.optInt("scheduleStartMinute", 120).coerceIn(0, 24 * 60 - 1),
-                scheduleWindowHours = o.optInt("scheduleWindowHours", 2).coerceIn(1, 6),
-            )
-        }
-    }
 }
