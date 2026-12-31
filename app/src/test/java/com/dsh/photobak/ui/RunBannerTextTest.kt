@@ -1,6 +1,6 @@
 package com.dsh.photobak.ui
 
-import com.dsh.photobak.backup.LiveRun
+import com.dsh.photobak.core.state.RunState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,11 +17,11 @@ class RunBannerTextTest {
     private fun live(
         id: String = "p1",
         name: String = "相机",
-        phase: LiveRun.Phase = LiveRun.Phase.UPLOAD,
+        phase: RunState.Phase = RunState.Phase.UPLOAD,
         index: Int = 3,
         total: Int = 12,
         paused: Boolean = false,
-    ) = LiveRun(
+    ) = RunState(
         profileId = id,
         profileName = name,
         phase = phase,
@@ -65,7 +65,7 @@ class RunBannerTextTest {
     @Test
     fun `扫描阶段不带条目进度`() {
         val banner = RunBannerText.of(
-            live(phase = LiveRun.Phase.SCAN, index = 0, total = 0),
+            live(phase = RunState.Phase.SCAN, index = 0, total = 0),
             editingProfileId = "p1",
         )!!
         assertEquals("该任务正在执行中", banner.title)

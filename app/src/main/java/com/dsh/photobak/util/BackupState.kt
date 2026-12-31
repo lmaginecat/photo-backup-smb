@@ -1,6 +1,5 @@
 package com.dsh.photobak.util
 
-import com.dsh.photobak.backup.RunStatus
 import com.dsh.photobak.data.BackupRecord
 import com.dsh.photobak.data.BackupStatus
 
@@ -12,8 +11,11 @@ import com.dsh.photobak.data.BackupStatus
  * 超过阈值就按"已中断"呈现——只改展示，不动数据，避免误判正在跑的任务。
  *
  * 判断"是不是真的在跑"不能只看时间：531 MB 的视频能传两分钟，任何固定超时
- * 都可能把活人误判成死者。所以以 [RunStatus] 的实时状态为准：正在跑的那份
+ * 都可能把活人误判成死者。所以以运行协调器的实时状态为准：正在跑的那份
  * 配置天然是"备份中"，其余挂在 RUNNING 上的记录才是残留。
+ *
+ * P4-a 起不再提供全局默认值：[liveProfileId] 由调用方显式传入
+ * （`runCtl.live.value?.profileId`），本类不依赖任何进程级状态。
  */
 object BackupState {
 
@@ -27,13 +29,12 @@ object BackupState {
     const val IDLE_GRACE_MS = 30_000L
 
     /**
-     * @param liveProfileId 当前正在执行的配置 id；默认取 [RunStatus]。
-     *   单测里显式传入，避免依赖全局状态。
+     * @param liveProfileId 当前正在执行的配置 id；由调用方传入（没有任务在跑时传 null）。
      */
     fun isInterrupted(
         record: BackupRecord,
         now: Long = System.currentTimeMillis(),
-        liveProfileId: String? = RunStatus.live.value?.profileId,
+        liveProfileId: String?,
     ): Boolean {
         if (record.status != BackupStatus.RUNNING) return false
         if (record.profileId == liveProfileId) return false
@@ -45,7 +46,7 @@ object BackupState {
     fun label(
         record: BackupRecord?,
         now: Long = System.currentTimeMillis(),
-        liveProfileId: String? = RunStatus.live.value?.profileId,
+        liveProfileId: String?,
     ): String = when {
         record == null -> "未执行"
         isInterrupted(record, now, liveProfileId) -> "已中断"

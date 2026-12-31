@@ -19,11 +19,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.dsh.photobak.App
+import com.dsh.photobak.appContainer
 import com.dsh.photobak.LanScanner
 import com.dsh.photobak.backup.BackupService
-import com.dsh.photobak.backup.LiveRun
 import com.dsh.photobak.backup.NetworkGate
-import com.dsh.photobak.backup.RunStatus
 import com.dsh.photobak.backup.ScheduleWorker
 import com.dsh.photobak.data.BackupProfile
 import com.dsh.photobak.data.BackupRecord
@@ -36,6 +35,8 @@ import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.data.SmbConnection
 import com.dsh.photobak.databinding.ActivityMainBinding
 import com.dsh.photobak.databinding.ItemProfileBinding
+import com.dsh.photobak.core.state.RunCoordinator
+import com.dsh.photobak.core.state.RunState
 import com.dsh.photobak.smb.SmbClient
 import com.google.android.material.color.MaterialColors
 import com.dsh.photobak.util.BackupEvents
@@ -47,6 +48,7 @@ import com.dsh.photobak.util.PermissionReport
 import com.dsh.photobak.domain.run.RunGateDecision
 import com.dsh.photobak.util.RunSelection
 import com.dsh.photobak.util.SmbErrors
+import com.dsh.photobak.util.text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -54,6 +56,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
+
+    /** 容器持有的运行协调器（实时状态 / 排队集合），替代 v1 的全局 RunStatus。 */
+    private val runCtl: RunCoordinator
+        get() = appContainer.run
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var store: ConfigStore
@@ -134,7 +140,7 @@ class MainActivity : AppCompatActivity() {
         LogBus.log("界面已启动 · v${versionName()} · Android ${Build.VERSION.RELEASE}")
         collectLogs()
         collectBackupEvents()
-        collectLiveRun()
+        collectRunState()
         collectQueued()
         showLastCrash()
         requestNotificationPermission()
@@ -149,7 +155,7 @@ class MainActivity : AppCompatActivity() {
      * 运行中不打扰；等本轮结束事件触发时再检查。
      */
     private fun checkPendingDedup() {
-        if (dedupDialogShowing || RunStatus.live.value != null) return
+        if (dedupDialogShowing || runCtl.live.value != null) return
         val profiles = try {
             profileStore.list()
         } catch (e: CorruptDataException) {
@@ -351,7 +357,7 @@ class MainActivity : AppCompatActivity() {
 
         // 顶部进度条右侧的「暂停 / 继续」：与任务卡按钮、通知栏 action 共用同一个入口。
         binding.btnTopPause.setOnClickListener {
-            val live = RunStatus.live.value ?: return@setOnClickListener
+            val live = runCtl.live.value ?: return@setOnClickListener
             if (live.paused) {
                 BackupService.requestResume(this)
             } else {
@@ -360,7 +366,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnTopStop.setOnClickListener {
-            if (RunStatus.live.value == null) return@setOnClickListener
+            if (runCtl.live.value == null) return@setOnClickListener
             BackupService.requestStop(this)
             LogBus.log("已请求停止当前备份（已上传的保留，未传的留待下次）")
         }
@@ -612,8 +618,9 @@ class MainActivity : AppCompatActivity() {
             item.tvTarget.text = "目标：${profile.targetText(connection)}"
 
             val last = history.firstOrNull { it.profileId == profile.id }
-            val stale = last != null && BackupState.isInterrupted(last)
-            item.tvState.text = BackupState.label(last)
+            val liveProfileId = runCtl.live.value?.profileId
+        val stale = last != null && BackupState.isInterrupted(last, liveProfileId = liveProfileId)
+            item.tvState.text = BackupState.label(last, liveProfileId = liveProfileId)
             item.tvState.setTextColor(
                 if (stale) 0xFF757575.toInt() else stateColor(last?.status)
             )
@@ -630,7 +637,7 @@ class MainActivity : AppCompatActivity() {
             item.tvMeta.text = ProfileCardText.meta(
                 profile = profile,
                 last = last,
-                running = RunStatus.live.value?.profileId == profile.id,
+                running = runCtl.live.value?.profileId == profile.id,
             )
 
             item.swAuto.isChecked = profile.autoEnabled
@@ -652,7 +659,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             item.btnRun.setOnClickListener {
-                val live = RunStatus.live.value
+                val live = runCtl.live.value
                 if (live?.profileId == profile.id) {
                     // 执行中的卡片按钮变成「暂停 / 继续」，不再只是不可点的状态文字
                     if (live.paused) {
@@ -673,7 +680,7 @@ class MainActivity : AppCompatActivity() {
 
         // 重建后立刻套用当前运行态：备份跑着的时候从编辑页返回，进度条不能丢
         highlightedRunningId = null
-        applyLive(RunStatus.live.value)
+        applyLive(runCtl.live.value)
 
         if (pageOffset > 0) {
             binding.svPage.post { binding.svPage.scrollTo(0, pageOffset) }
@@ -685,12 +692,12 @@ class MainActivity : AppCompatActivity() {
      *
      * 以前界面只在 `BackupEvents.finishedAt`（结束）时刷新一次，所以一个几百 MB
      * 的视频传了两分钟，卡片仍然写着「空闲」——用户以为任务没跑。
-     * 现在状态由 [RunStatus] 以 150ms 节流推送，卡片和顶部状态卡跟着走。
+     * 现在状态由 [RunCoordinator] 以 150ms 节流推送，卡片和顶部状态卡跟着走。
      */
-    private fun collectLiveRun() {
+    private fun collectRunState() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                RunStatus.live.collect { live -> applyLive(live) }
+                runCtl.live.collect { live -> applyLive(live) }
             }
         }
     }
@@ -699,7 +706,7 @@ class MainActivity : AppCompatActivity() {
     private fun collectQueued() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                RunStatus.queued.collect { applyLive(RunStatus.live.value) }
+                runCtl.queued.collect { applyLive(runCtl.live.value) }
             }
         }
     }
@@ -713,8 +720,8 @@ class MainActivity : AppCompatActivity() {
      * 后两条就是"执行任务不再独占界面"的落点——除了正在跑的那一份，其它卡片
      * 一律保持可交互，不需要等它结束。
      */
-    private fun applyLive(live: LiveRun?) {
-        val queued = RunStatus.queued.value
+    private fun applyLive(live: RunState?) {
+        val queued = runCtl.queued.value
 
         if (live == null) {
             highlight(null)
@@ -805,8 +812,9 @@ class MainActivity : AppCompatActivity() {
     /** 把一张非活跃卡片恢复成"上次执行结果"，运行结束时也要能立刻回到这个状态。 */
     private fun restoreIdle(item: ItemProfileBinding) {
         val last = item.tvState.tag as? BackupRecord
-        val stale = last != null && BackupState.isInterrupted(last)
-        item.tvState.text = BackupState.label(last)
+        val liveProfileId = runCtl.live.value?.profileId
+        val stale = last != null && BackupState.isInterrupted(last, liveProfileId = liveProfileId)
+        item.tvState.text = BackupState.label(last, liveProfileId = liveProfileId)
         item.tvState.setTextColor(if (stale) 0xFF757575.toInt() else stateColor(last?.status))
         val profile = item.root.tag as? BackupProfile ?: return
         item.tvMeta.text = ProfileCardText.meta(profile, last, running = false)
@@ -916,7 +924,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val busy = RunStatus.live.value != null
+        val busy = runCtl.live.value != null
         runGuarded(RunGateDecision.Entry.BATCH) {
             BackupService.startBatch(this, targets.map { it.id }, BackupService.TRIGGER_RUN_ALL)
             val message = if (busy) {
@@ -948,7 +956,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val running = RunStatus.live.value
+        val running = runCtl.live.value
         if (running?.profileId == profileId) {
             toast(
                 if (running.paused) {
@@ -997,7 +1005,7 @@ class MainActivity : AppCompatActivity() {
         else "「$name」已开始，进度见通知与日志"
 
     private fun confirmDelete(profile: BackupProfile) {
-        val running = RunStatus.live.value?.profileId == profile.id
+        val running = runCtl.live.value?.profileId == profile.id
         AlertDialog.Builder(this)
             .setTitle("删除任务")
             .setMessage(
@@ -1146,7 +1154,7 @@ class MainActivity : AppCompatActivity() {
      * 顶部状态卡的运行控件：运行中显示进度条与「暂停 / 继续」按钮，空闲时隐藏但保留占位，
      * 避免卡片在开始/结束时高度跳动。标题与详情文案由调用方设置。
      */
-    private fun bindTopRunControls(live: LiveRun?) {
+    private fun bindTopRunControls(live: RunState?) {
         if (live == null) {
             binding.btnTopPause.visibility = View.INVISIBLE
             binding.btnTopStop.visibility = View.INVISIBLE
@@ -1178,7 +1186,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshStatus() {
         // 正在跑的时候顶部不显示"上次备份"，否则会把实时进度盖掉
-        val live = RunStatus.live.value
+        val live = runCtl.live.value
         if (live != null) {
             binding.tvStatusTitle.text =
                 if (live.paused) "已暂停：${live.profileName}" else "正在备份：${live.profileName}"

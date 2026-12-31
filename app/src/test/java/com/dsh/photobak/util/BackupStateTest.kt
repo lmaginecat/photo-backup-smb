@@ -66,18 +66,18 @@ class BackupStateTest {
     @Test
     fun `已结束的记录不会被误判`() {
         val r = record(BackupStatus.SUCCESS, now - BackupState.STALE_MS * 3)
-        assertFalse(BackupState.isInterrupted(r, now))
-        assertEquals("空闲", BackupState.label(r, now))
+        assertFalse(BackupState.isInterrupted(r, now, liveProfileId = null))
+        assertEquals("空闲", BackupState.label(r, now, liveProfileId = null))
     }
 
     @Test
     fun `失败记录显示异常`() {
         val r = record(BackupStatus.FAILED, now - 1000)
-        assertEquals("异常", BackupState.label(r, now))
+        assertEquals("异常", BackupState.label(r, now, liveProfileId = null))
     }
 
     @Test
     fun `没有记录时显示未执行`() {
-        assertEquals("未执行", BackupState.label(null, now))
+        assertEquals("未执行", BackupState.label(null, now, liveProfileId = null))
     }
 }

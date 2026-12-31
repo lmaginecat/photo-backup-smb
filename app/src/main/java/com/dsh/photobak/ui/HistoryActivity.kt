@@ -10,6 +10,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.dsh.photobak.R
+import com.dsh.photobak.appContainer
+import com.dsh.photobak.core.state.RunCoordinator
 import com.dsh.photobak.data.BackupRecord
 import com.dsh.photobak.data.BackupStatus
 import com.dsh.photobak.data.HistoryStore
@@ -38,6 +40,10 @@ import kotlinx.coroutines.withContext
  * 3. 首屏只渲染 [HistoryRendering.INITIAL_LIMIT] 条，其余点「加载更多」增量渲染。
  */
 class HistoryActivity : AppCompatActivity() {
+
+    /** 容器持有的运行协调器：用于判定 RUNNING 记录是否仍属于当前正在执行的任务。 */
+    private val runCtl: RunCoordinator
+        get() = appContainer.run
 
     private lateinit var binding: ActivityHistoryBinding
 
@@ -234,7 +240,7 @@ class HistoryActivity : AppCompatActivity() {
         item.tvName.text = record.profileName.ifBlank { "未命名任务" }
 
         // 进程被杀导致的 RUNNING 记录会一直挂着，超过阈值按「已中断」展示
-        val interrupted = BackupState.isInterrupted(record, now)
+        val interrupted = BackupState.isInterrupted(record, now, liveProfileId = runCtl.live.value?.profileId)
         item.tvStatus.text = if (interrupted) "已中断" else record.status.label
         item.tvStatus.setTextColor(
             if (interrupted) 0xFF757575.toInt() else colorFor(record.status)

@@ -22,12 +22,15 @@ import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.dsh.photobak.R
+import com.dsh.photobak.appContainer
+import com.dsh.photobak.core.state.RunCoordinator
 import com.dsh.photobak.data.BackupStatus
 import com.dsh.photobak.data.ConfigStore
 import com.dsh.photobak.data.ProfileStore
 import com.dsh.photobak.ui.MainActivity
 import com.dsh.photobak.util.FgsStopGuard
 import com.dsh.photobak.util.LogBus
+import com.dsh.photobak.util.text
 import com.dsh.photobak.domain.run.TriggerPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +48,10 @@ import kotlinx.coroutines.launch
 class BackupService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    /** 容器持有的运行协调器（实时状态 / 暂停闸门 / 停止闩锁），替代 v1 的全局 `RunStatus`。 */
+    private val runCtl
+        get() = applicationContext.appContainer.run
 
     @Volatile
     private var running = false
@@ -93,7 +100,7 @@ class BackupService : Service() {
     /**
      * 通知栏状态锁：进度回调在 IO 线程、暂停/继续在主线程，二者都会写同一条通知。
      * 不加锁时可能出现「刚点了暂停，被一条在途的进度回调覆盖回『备份中…』」。
-     * 先改状态（RunStatus）再进锁渲染，保证锁内读到的 paused 一定是最新值。
+     * 先改状态（RunCoordinator）再进锁渲染，保证锁内读到的 paused 一定是最新值。
      */
     private val notificationLock = Any()
 
@@ -276,10 +283,10 @@ class BackupService : Service() {
         mainHandler.removeCallbacksAndMessages(null)
         // 暂停中的执行线程阻塞在闸门上：服务被停止（关开关 / 网络断开 / 空闲自停）时
         // 必须唤醒它并中止，否则会留下一个永远不结束的后台线程与「进行中」记录。
-        if (RunStatus.abortPaused()) {
+        if (runCtl.abortPaused()) {
             LogBus.log("后台服务已停止：暂停中的备份将中止")
         }
-        RunStatus.clearQueued()
+        runCtl.clearQueued()
         scope.cancel()
         LogBus.log("后台服务已停止")
         super.onDestroy()
@@ -287,17 +294,17 @@ class BackupService : Service() {
 
     /** 通知栏 / 首页「暂停」：暂停当前正在执行的任务（任意来源发起，包括 6 小时兜底任务）。 */
     private fun pauseRun() {
-        val live = RunStatus.live.value
+        val live = runCtl.live.value
         if (live == null) {
             LogBus.log("当前没有正在执行的备份，忽略暂停请求")
             scheduleIdleIfNotRunning("暂停请求")
             return
         }
-        if (RunStatus.pause()) {
+        if (runCtl.pause()) {
             LogBus.log("已暂停备份「${live.profileName}」")
         }
         synchronized(notificationLock) {
-            if (RunStatus.isPaused) {
+            if (runCtl.isPaused) {
                 updateNotification("已暂停", currentRunText(), pauseToggle = true)
             }
         }
@@ -305,17 +312,17 @@ class BackupService : Service() {
 
     /** 通知栏 / 首页「继续」：从暂停处恢复。 */
     private fun resumeRun() {
-        val live = RunStatus.live.value
+        val live = runCtl.live.value
         if (live == null) {
             LogBus.log("当前没有正在执行的备份，忽略继续请求")
             scheduleIdleIfNotRunning("继续请求")
             return
         }
-        if (RunStatus.resume()) {
+        if (runCtl.resume()) {
             LogBus.log("继续备份「${live.profileName}」")
         }
         synchronized(notificationLock) {
-            if (!RunStatus.isPaused) {
+            if (!runCtl.isPaused) {
                 updateNotification("备份中…", currentRunText(), pauseToggle = false)
             }
         }
@@ -329,18 +336,18 @@ class BackupService : Service() {
      * 与「暂停」不同：暂停可以原地继续当前文件，停止不保留当前文件的上传进度（临时文件清理）。
      */
     private fun stopRun() {
-        val live = RunStatus.live.value
+        val live = runCtl.live.value
         if (live == null) {
             LogBus.log("当前没有正在执行的备份，忽略停止请求")
             scheduleIdleIfNotRunning("停止请求")
             return
         }
-        if (RunStatus.stop()) {
+        if (runCtl.stop()) {
             LogBus.log("正在停止备份「${live.profileName}」：已上传的保留，未传的留待下次")
         }
         if (!pending.isEmpty) {
             pending.clear()
-            RunStatus.clearQueued()
+            runCtl.clearQueued()
             LogBus.log("已清除排队中的备份请求")
         }
         synchronized(notificationLock) {
@@ -361,7 +368,7 @@ class BackupService : Service() {
     }
 
     private fun currentRunText(): String =
-        RunStatus.live.value?.text()?.takeIf { it.isNotBlank() }
+        runCtl.live.value?.text()?.takeIf { it.isNotBlank() }
             ?: lastProgressText.ifBlank { "正在检查新文件" }
 
     /**
@@ -385,7 +392,7 @@ class BackupService : Service() {
             } else if (force) {
                 val queued = pending.offer(trigger, profileIds, forceAll, manual)
                 // 排队结果要让界面看得见，否则用户以为点击没生效
-                RunStatus.setQueued(pending.pendingIds)
+                runCtl.setQueued(pending.pendingIds)
                 LogBus.log(
                     if (queued) {
                         "已有任务在运行，${profileIds.size} 个请求已排队（$trigger）"
@@ -425,7 +432,7 @@ class BackupService : Service() {
     private fun launch(trigger: String, profileIds: List<String>, forceAll: Boolean, manual: Boolean) {
         running = true
         // 新批次开始：清掉上一批可能残留的手动停止标记，否则这一批第一份任务就会被跳过
-        RunStatus.clearStopLatch()
+        runCtl.clearStopLatch()
         scope.launch {
             try {
                 synchronized(notificationLock) {
@@ -438,15 +445,15 @@ class BackupService : Service() {
                     var executed = 0
                     for (id in profileIds) {
                         // 手动停止后不再启动剩余任务（批次级停止标记跨任务保持）
-                        if (RunStatus.isStopLatched) break
+                        if (runCtl.isStopLatched) break
                         val outcome = runSingle(id, trigger, forceAll, manual)
                         if (outcome != null) executed++
-                        if (outcome?.aborted == true || RunStatus.isStopLatched) break
+                        if (outcome?.aborted == true || runCtl.isStopLatched) break
                     }
-                    if (RunStatus.isStopLatched && executed < profileIds.size) {
+                    if (runCtl.isStopLatched && executed < profileIds.size) {
                         val left = profileIds.size - executed
                         LogBus.log("手动停止：其余 $left 个任务未执行")
-                        updateNotification("已停止", "${RunStatus.stopMessage()}（已执行 $executed 个任务）")
+                        updateNotification("已停止", "${runCtl.stopMessage()}（已执行 $executed 个任务）")
                     }
                 }
             } catch (c: CancellationException) {
@@ -473,7 +480,7 @@ class BackupService : Service() {
     /** 跑完一批后执行排队中的请求；返回 true 表示还有批次在跑。 */
     private fun drainPending(): Boolean {
         val batch = pending.drain() ?: return false
-        RunStatus.clearQueued()
+        runCtl.clearQueued()
         LogBus.log("执行排队中的 ${batch.profileIds.size} 个任务（${batch.trigger}）")
         lastTriggerAt = System.currentTimeMillis()
         chainRounds = 0
@@ -531,7 +538,7 @@ class BackupService : Service() {
         manual: Boolean,
     ) {
         val progressed = outcome.uploaded > 0 || outcome.skipped > 0
-        if (!outcome.aborted && !RunStatus.isStopLatched && outcome.deferred == 0 &&
+        if (!outcome.aborted && !runCtl.isStopLatched && outcome.deferred == 0 &&
             outcome.remaining > 0 && progressed && chainRounds < MAX_CHAIN_ROUNDS
         ) {
             chainRounds++
@@ -569,7 +576,7 @@ class BackupService : Service() {
         val skippedTasks = outcomes.count { it.status == BackupStatus.SKIPPED }
         val remaining = outcomes.sumOf { it.remaining }
         val progressed = uploaded + outcomes.sumOf { it.skipped } > 0
-        val aborted = outcomes.any { it.aborted } || RunStatus.isStopLatched
+        val aborted = outcomes.any { it.aborted } || runCtl.isStopLatched
         val deferred = outcomes.sumOf { it.deferred }
         val text = if (aborted) {
             // 已停止时剩余任务不会再跑，直接说明执行到哪，避免看起来像「跑完了」
@@ -683,7 +690,7 @@ class BackupService : Service() {
             val now = SystemClock.elapsedRealtime()
             if (now - lastProgressNotifyAt < 1_000L) return
             lastProgressNotifyAt = now
-            val paused = RunStatus.isPaused
+            val paused = runCtl.isPaused
             updateNotification(if (paused) "已暂停" else "备份中…", text, pauseToggle = paused)
         }
     }

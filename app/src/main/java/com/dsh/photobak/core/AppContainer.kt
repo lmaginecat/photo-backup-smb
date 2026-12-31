@@ -1,6 +1,7 @@
 package com.dsh.photobak.core
 
 import com.dsh.photobak.core.state.PauseController
+import com.dsh.photobak.core.state.RunCoordinator
 import com.dsh.photobak.core.state.RunStateStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,10 @@ class AppContainer(
     val clock: () -> Long = { System.currentTimeMillis() },
     val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    val runState: RunStateStore = RunStateStore(clock)
-    val pause: PauseController = PauseController()
+    /** 运行协调器：实时状态（[RunStateStore]）+ 暂停/停止控制（[PauseController]）+ 停止闩锁。 */
+    val run: RunCoordinator = RunCoordinator(clock)
+
+    val runState: RunStateStore get() = run.states
+
+    val pause: PauseController get() = run.gate
 }

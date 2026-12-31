@@ -2,6 +2,8 @@ package com.dsh.photobak.backup
 
 import android.content.Context
 import android.net.Uri
+import com.dsh.photobak.appContainer
+import com.dsh.photobak.core.state.RunCoordinator
 import com.dsh.photobak.core.state.RunState
 import com.dsh.photobak.data.BackupIndex
 import com.dsh.photobak.data.BackupProfile
@@ -47,11 +49,12 @@ import kotlinx.coroutines.delay
 import java.time.LocalDateTime
 
 /**
- * 生产适配层：把 v1.7.1 的 Android 世界（Context / SmbClient / Store / RunStatus /
- * PauseGate）桥接到纯 JVM 的 `engine` 端口上。
+ * 生产适配层：把 Android 世界（Context / SmbClient / Store / 容器持有的 [RunCoordinator]）
+ * 桥接到纯 JVM 的 `engine` 端口上。
  *
  * 端口实现保持 v1 语义不变；`BackupEngine` 只负责持锁与转接，不再包含流程逻辑。
- * P4 将把 RunStatus 换成 `RunStateStore`、Store 换成仓库实例后，本文件是唯一需要改的接线点。
+ * P4 起运行状态与暂停控制来自 `App.container.run`（可注入、可多实例），
+ * 本文件不再引用任何进程级可变单例。
  */
 
 internal class AndroidEngineSmb(
@@ -129,16 +132,16 @@ internal class AndroidEngineLedger(private val store: DedupStore) : EngineLedger
     override fun remove(deletedPaths: Collection<String>) = store.remove(deletedPaths)
 }
 
-/** 实时状态适配：P3 阶段继续写 v1 的 [RunStatus]，保证界面/通知/服务行为不变。 */
-internal object RunStatusTracker : RunTracker {
-    override fun start(profileId: String, profileName: String) = RunStatus.start(profileId, profileName)
+/** 实时状态适配：把引擎的进度事件写进容器持有的 [RunCoordinator]。 */
+internal class CoordinatorTracker(private val run: RunCoordinator) : RunTracker {
+    override fun start(profileId: String, profileName: String) = run.start(profileId, profileName)
 
-    override fun phase(phase: RunState.Phase) = RunStatus.phase(LiveRun.Phase.valueOf(phase.name))
+    override fun phase(phase: RunState.Phase) = run.phase(phase)
 
     override fun beginFile(index: Int, total: Int, name: String, size: Long) =
-        RunStatus.beginFile(index, total, name, size)
+        run.beginFile(index, total, name, size)
 
-    override fun bytes(done: Long) = RunStatus.bytes(done)
+    override fun bytes(done: Long) = run.bytes(done)
 
     override fun parallel(
         index: Int,
@@ -147,17 +150,17 @@ internal object RunStatusTracker : RunTracker {
         bytesDone: Long,
         bytesTotal: Long,
         reset: Boolean,
-    ) = RunStatus.parallel(index, total, name, bytesDone, bytesTotal, reset)
+    ) = run.parallel(index, total, name, bytesDone, bytesTotal, reset)
 
-    override fun finish() = RunStatus.finish()
+    override fun finish() = run.finish()
 }
 
-/** 暂停/停止适配：P3 阶段桥接 v1 阻塞闸门（界面仍经 `RunStatus.pause/stop` 操作）。 */
-internal object RunStatusControl : RunControl {
-    override suspend fun awaitResume(): Boolean = RunStatus.awaitResume()
-    override fun stopMessage(): String = RunStatus.stopMessage()
-    override fun finish() = RunStatus.finish()
-    override val stopLatched: Boolean get() = RunStatus.isStopLatched
+/** 暂停/停止适配：`awaitResume` 直接挂起在 [PauseController] 上，不再阻塞线程。 */
+internal class CoordinatorControl(private val run: RunCoordinator) : RunControl {
+    override suspend fun awaitResume(): Boolean = run.awaitResume()
+    override fun stopMessage(): String = run.stopMessage()
+    override fun finish() = run.finish()
+    override val stopLatched: Boolean get() = run.isStopLatched
 }
 
 /** 触发条件判定（定时窗口 / 绑定 Wi-Fi / 仅 Wi-Fi / 仅充电），与 v1 逐条一致。 */
@@ -212,6 +215,7 @@ private fun scanToEngine(context: Context, profile: BackupProfile): List<EngineF
  */
 internal fun buildAndroidEngineDeps(context: Context, connection: SmbConnection): EngineDeps {
     val app = context.applicationContext
+    val run = app.appContainer.run
     return EngineDeps(
         smbFactory = { AndroidEngineSmb(app, connection) },
         indexFactory = { profile ->
@@ -244,8 +248,8 @@ internal fun buildAndroidEngineDeps(context: Context, connection: SmbConnection)
             }
         },
         saveShare = { resolved -> ConfigStore(app).saveConnection(connection.copy(share = resolved)) },
-        tracker = RunStatusTracker,
-        control = RunStatusControl,
+        tracker = CoordinatorTracker(run),
+        control = CoordinatorControl(run),
         log = { message -> LogBus.log(message) },
         onFinished = { BackupEvents.notifyFinished() },
         clock = { System.currentTimeMillis() },

@@ -2,6 +2,7 @@ package com.dsh.photobak
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -205,3 +206,10 @@ class App : Application() {
         private const val FOREGROUND_SETTLE_MS = 700L
     }
 }
+
+/**
+ * 取进程容器的简写：`ui` / platform 组件通过它拿到由 [App] 持有的注入实例
+ * （运行协调器、日志、仓库等），不再直接访问进程级 `object` 单例。
+ */
+val Context.appContainer: AppContainer
+    get() = (applicationContext as App).container

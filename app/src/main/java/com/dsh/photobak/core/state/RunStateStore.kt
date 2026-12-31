@@ -134,6 +134,11 @@ class RunStateStore(
         _live.value = null
     }
 
+    /** 强制下一次写入不被节流（停止/中止后需要立刻刷新展示）。 */
+    fun resetThrottle() {
+        lastEmitAt = 0L
+    }
+
     companion object {
         const val DEFAULT_EMIT_INTERVAL_MS = 150L
     }

@@ -1,6 +1,6 @@
 package com.dsh.photobak.ui
 
-import com.dsh.photobak.backup.LiveRun
+import com.dsh.photobak.core.state.RunState
 
 /** 编辑页顶部那条"执行中"横幅的内容。 */
 data class RunBanner(
@@ -22,7 +22,7 @@ data class RunBanner(
  */
 object RunBannerText {
 
-    fun of(live: LiveRun?, editingProfileId: String?): RunBanner? {
+    fun of(live: RunState?, editingProfileId: String?): RunBanner? {
         if (live == null) return null
         val mine = editingProfileId != null && live.profileId == editingProfileId
         val state = if (live.paused) "已暂停" else "正在执行中"
@@ -49,8 +49,8 @@ object RunBannerText {
         }
     }
 
-    private fun progress(live: LiveRun): String = when {
-        live.phase == LiveRun.Phase.UPLOAD && live.total > 0 -> " · ${live.index}/${live.total}"
+    private fun progress(live: RunState): String = when {
+        live.phase == RunState.Phase.UPLOAD && live.total > 0 -> " · ${live.index}/${live.total}"
         else -> ""
     }
 }

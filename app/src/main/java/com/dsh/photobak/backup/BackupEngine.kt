@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import com.dsh.photobak.appContainer
 import com.dsh.photobak.data.BackupProfile
 import com.dsh.photobak.data.BackupStatus
 import com.dsh.photobak.data.ConfigStore
@@ -93,19 +94,20 @@ object BackupEngine {
             return emptyList()
         }
         val connection = ConfigStore(context).loadConnection()
+        val run = context.appContainer.run
         val results = ArrayList<Outcome>()
         for (profile in profiles) {
             // 手动「停止」对整个批次生效：一份任务停止后，剩余任务不再启动
-            if (RunStatus.isStopLatched) break
+            if (run.isStopLatched) break
             val outcome = runProfile(
                 context, profile, connection, trigger,
                 checkTriggerConditions = checkTriggerConditions,
                 onProgress = onProgress,
             )
             results += outcome
-            if (outcome.aborted || RunStatus.isStopLatched) break
+            if (outcome.aborted || run.isStopLatched) break
         }
-        if (RunStatus.isStopLatched && results.size < profiles.size) {
+        if (run.isStopLatched && results.size < profiles.size) {
             LogBus.log("手动停止：其余 ${profiles.size - results.size} 个任务未执行")
         }
         return results
@@ -127,6 +129,7 @@ object BackupEngine {
         if (!mutex.tryLock()) {
             return@withContext Outcome(false, "已有备份任务在运行", status = BackupStatus.SKIPPED)
         }
+        val run = context.appContainer.run
         try {
             val deps = buildAndroidEngineDeps(context, connection)
             val result = BackupRunner(deps).run(
@@ -154,7 +157,7 @@ object BackupEngine {
             )
         } finally {
             // 兜底：取消/异常路径没有走 finish()，状态不清会让卡片永远停在"备份中"
-            RunStatus.finish()
+            run.finish()
             mutex.unlock()
         }
     }

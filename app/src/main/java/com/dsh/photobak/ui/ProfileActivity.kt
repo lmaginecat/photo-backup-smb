@@ -20,11 +20,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.dsh.photobak.R
+import com.dsh.photobak.appContainer
 import com.dsh.photobak.backup.BackupService
-import com.dsh.photobak.backup.LiveRun
 import com.dsh.photobak.backup.NetworkGate
-import com.dsh.photobak.backup.RunStatus
 import com.dsh.photobak.backup.ScheduleWorker
+import com.dsh.photobak.core.state.RunCoordinator
+import com.dsh.photobak.core.state.RunState
 import com.dsh.photobak.data.BackupProfile
 import com.dsh.photobak.domain.model.ConflictPolicy
 import com.dsh.photobak.domain.model.Layout
@@ -52,6 +53,10 @@ import java.util.UUID
  * - 目录：调用系统目录选择器（SAF）并持久化授权，覆盖没有被登记成相册的目录。
  */
 class ProfileActivity : AppCompatActivity() {
+
+    /** 容器持有的运行协调器（实时状态 / 改名同步），替代 v1 的全局 RunStatus。 */
+    private val runCtl: RunCoordinator
+        get() = appContainer.run
 
     private lateinit var binding: ActivityProfileBinding
     private lateinit var profileStore: ProfileStore
@@ -366,12 +371,12 @@ class ProfileActivity : AppCompatActivity() {
         binding.cardRunBanner.setOnClickListener { finish() }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                RunStatus.live.collect { renderRunBanner(it) }
+                runCtl.live.collect { renderRunBanner(it) }
             }
         }
     }
 
-    private fun renderRunBanner(live: LiveRun?) {
+    private fun renderRunBanner(live: RunState?) {
         val banner = RunBannerText.of(live, profileId)
         binding.cardRunBanner.isVisible = banner != null
         if (banner == null) return
@@ -484,8 +489,8 @@ class ProfileActivity : AppCompatActivity() {
             scheduleWindowHours = scheduleWindowHours,
         )
 
-        val running = RunStatus.live.value?.profileId == profile.id
-        val otherRunning = RunStatus.running && !running
+        val running = runCtl.live.value?.profileId == profile.id
+        val otherRunning = runCtl.running && !running
         // 源/目标/结构变了，旧增量清单就不能再用；提前说一声，避免"改了目录却显示已备份"
         val scopeChanged = original?.let { IndexScope.of(it) != IndexScope.of(profile) } == true
 
@@ -498,7 +503,7 @@ class ProfileActivity : AppCompatActivity() {
             return
         }
         // 改名后顶部状态卡不能还挂着旧名字；不影响历史记录里本次执行的名称
-        RunStatus.rename(profile.id, profile.name)
+        runCtl.rename(profile.id, profile.name)
         val dedupText = when {
             !profile.dedup -> "）"
             profile.dedupRecycle -> "，跨目录去重开（删除进回收站）" + "）"
@@ -571,7 +576,7 @@ class ProfileActivity : AppCompatActivity() {
 
     private fun confirmDelete() {
         val id = profileId ?: return
-        val running = RunStatus.live.value?.profileId == id
+        val running = runCtl.live.value?.profileId == id
         AlertDialog.Builder(this)
             .setTitle("删除任务")
             .setMessage(
